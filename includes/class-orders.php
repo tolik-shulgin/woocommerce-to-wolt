@@ -9,8 +9,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BMagniv_Wolt_Orders {
 
-	const WOLT_TAG = 'wolt';
-
 	/**
 	 * Initialize hooks for order processing.
 	 */
@@ -127,7 +125,7 @@ class BMagniv_Wolt_Orders {
 		}
 
 		// For status updates, update existing WC order if exists
-		if ( in_array( $status, array( 'production', 'ready', 'delivered', 'rejected' ), true ) ) {
+		if ( in_array( $status, array( 'production', 'ready', 'delivered', 'rejected', 'cancelled' ), true ) ) {
 			return self::update_wc_order_status( $order_id, $status );
 		}
 
@@ -143,16 +141,20 @@ class BMagniv_Wolt_Orders {
 	 */
 	private static function create_wc_order_from_wolt( $wolt_order_id, $venue_id ) {
 		try {
-			// Check if order already exists
-			$existing = get_posts( array(
-				'post_type'   => 'shop_order',
-				'meta_key'    => '_wolt_order_id',
-				'meta_value'  => $wolt_order_id,
-				'posts_per_page' => 1,
+			// Check if order already exists using wc_get_orders (includes all statuses)
+			$existing_orders = wc_get_orders( array(
+				'meta_key'   => '_wolt_order_id',
+				'meta_value' => $wolt_order_id,
+				'limit'      => 1,
+				'orderby'    => 'date',
+				'order'      => 'DESC',
+				'return'     => 'ids',
 			) );
-			if ( $existing ) {
-				BMagniv_Wolt_Log::info( 'הזמנה כבר קיימת בווקומרס', array( 'wolt_order_id' => $wolt_order_id ) );
-				return self::update_wc_order_from_wolt( $existing[0]->ID, $wolt_order_id, $venue_id );
+
+			if ( ! empty( $existing_orders ) ) {
+				$wc_order_id = $existing_orders[0];
+				BMagniv_Wolt_Log::info( 'הזמנה כבר קיימת בווקומרס', array( 'wolt_order_id' => $wolt_order_id, 'wc_order_id' => $wc_order_id ) );
+				return self::update_wc_order_from_wolt( $wc_order_id, $wolt_order_id, $venue_id );
 			}
 
 			// Fetch full order details from Wolt
@@ -174,17 +176,17 @@ class BMagniv_Wolt_Orders {
 			update_post_meta( $order_id, '_wolt_order_id', $wolt_order_id );
 			update_post_meta( $order_id, '_wolt_venue_id', $venue_id );
 
-			// Add 'wolt' tag
-			wp_set_object_terms( $order_id, self::WOLT_TAG, 'product_tag', true );
-
 			// Add order items
 			self::add_order_items( $order, $order_data );
 
 			// Set billing/shipping from Wolt data
 			self::set_order_address( $order, $order_data );
 
-			// Set order total
+			// Set order total with proper tax handling
 			self::set_order_total( $order, $order_data );
+
+			 // Reduce stock levels for this order
+			wc_reduce_stock_levels( $order_id );
 
 			// Save order
 			$order->save();
@@ -261,7 +263,8 @@ class BMagniv_Wolt_Orders {
 
 			if ( $product_id ) {
 				$product = wc_get_product( $product_id );
-				$order->add_product( $product, $qty );
+				$item_id = $order->add_product( $product, $qty );
+				$item = $order->get_item( $item_id );
 			} else {
 				// Add as custom line item
 				$item = new WC_Order_Item_Product();
@@ -292,8 +295,15 @@ class BMagniv_Wolt_Orders {
 	 * @return int|null
 	 */
 	private static function find_product_by_wolt_id( $item_data ) {
-		// Try pos_id first
+		// Try pos_id first (matches external_data from menu push)
 		if ( ! empty( $item_data['pos_id'] ) ) {
+			$orders = wc_get_orders( array(
+				'meta_key'   => '_wolt_pos_id',
+				'meta_value' => $item_data['pos_id'],
+				'limit'      => 1,
+				'return'     => 'ids',
+			) );
+			// We need to find product by meta, not order
 			$products = wc_get_products( array(
 				'meta_key'   => '_wolt_pos_id',
 				'meta_value' => $item_data['pos_id'],
@@ -304,7 +314,7 @@ class BMagniv_Wolt_Orders {
 			}
 		}
 
-		// Try SKU
+		// Try SKU (matches external_data from menu push)
 		if ( ! empty( $item_data['sku'] ) ) {
 			$product_id = wc_get_product_id_by_sku( $item_data['sku'] );
 			if ( $product_id ) {
@@ -354,7 +364,7 @@ class BMagniv_Wolt_Orders {
 	}
 
 	/**
-	 * Set order total from Wolt data.
+	 * Set order total from Wolt data with proper tax handling.
 	 *
 	 * @param WC_Order $order
 	 * @param array    $order_data
@@ -368,8 +378,13 @@ class BMagniv_Wolt_Orders {
 		}
 
 		$order->set_total( $total );
-		$order->set_cart_tax( 0 );
+		
+		// Calculate tax at 18% (Israel VAT)
+		// Total includes tax, so tax = total * 18/118
+		$tax_total = round( $total * ( 18 / 118 ), 2 );
+		$order->set_cart_tax( $tax_total );
 		$order->set_shipping_total( 0 );
+		$order->set_shipping_tax( 0 );
 	}
 
 	/**
@@ -412,29 +427,30 @@ class BMagniv_Wolt_Orders {
 	 */
 	public static function update_wc_order_status( $order_id, $wolt_status ) {
 		$map = array(
-			'received'    => 'wc-processing',
-			'fetched'     => 'wc-processing',
-			'acknowledged'=> 'wc-processing',
-			'production'  => 'wc-processing',
-			'ready'       => 'wc-completed', // ready for pickup/delivery
-			'delivered'   => 'wc-completed',
-			'rejected'    => 'wc-cancelled',
-			'refunded'    => 'wc-refunded',
+			'received'     => 'wc-processing',
+			'fetched'      => 'wc-processing',
+			'acknowledged' => 'wc-processing',
+			'production'   => 'wc-processing',
+			'ready'        => 'wc-processing', // ready for pickup/delivery, not completed yet
+			'delivered'    => 'wc-completed',
+			'rejected'     => 'wc-cancelled',
+			'cancelled'    => 'wc-cancelled',
+			'refunded'     => 'wc-refunded',
 		);
 
 		$wc_status = isset( $map[ $wolt_status ] ) ? $map[ $wolt_status ] : 'wc-processing';
 
 		$order = wc_get_order( $order_id );
 		if ( ! $order ) {
-			// Try to find by Wolt order ID
-			$orders = get_posts( array(
-				'post_type'   => 'shop_order',
-				'meta_key'    => '_wolt_order_id',
-				'meta_value'  => $order_id,
-				'posts_per_page' => 1,
+			// Try to find by Wolt order ID using wc_get_orders
+			$orders = wc_get_orders( array(
+				'meta_key'   => '_wolt_order_id',
+				'meta_value' => $order_id,
+				'limit'      => 1,
+				'return'     => 'ids',
 			) );
-			if ( $orders ) {
-				$order = wc_get_order( $orders[0]->ID );
+			if ( ! empty( $orders ) ) {
+				$order = wc_get_order( $orders[0] );
 			}
 		}
 
@@ -444,6 +460,16 @@ class BMagniv_Wolt_Orders {
 		}
 
 		$current = $order->get_status();
+
+		// Handle cancellation: restore stock
+		if ( 'wc-cancelled' === $wc_status && 0 !== strpos( $current, 'cancelled' ) ) {
+			$order->update_status( $wc_status, 'בוטל מוולט: ' . $wolt_status );
+			// Restore stock for cancelled order
+			wc_increase_stock_levels( $order->get_id() );
+			BMagniv_Wolt_Log::info( 'הזמנה בוטלה - מלאי הוחזר', array( 'wc_order_id' => $order->get_id(), 'wolt_status' => $wolt_status ) );
+			return true;
+		}
+
 		if ( $current !== $wc_status ) {
 			$order->update_status( $wc_status, 'עודכן מוולט: ' . $wolt_status );
 			BMagniv_Wolt_Log::info( 'סטטוס הזמנה עודכן', array( 'wc_order_id' => $order->get_id(), 'from' => $current, 'to' => $wc_status, 'wolt_status' => $wolt_status ) );

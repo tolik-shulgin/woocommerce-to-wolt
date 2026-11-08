@@ -205,7 +205,32 @@ class BMagniv_Wolt_Config {
 	}
 
 	public static function is_production_mode() {
-		return (bool) get_option( 'bmagniv_wolt_production_mode', false );
+		return (bool) get_option( 'bmagniv_wolt_production_mode_orders', false );
+	}
+
+	public static function is_sync_production_mode() {
+		return (bool) get_option( 'bmagniv_wolt_production_mode_sync', false );
+	}
+
+	/** Check if a secret is configured (constant or option) without exposing value. */
+	public static function is_enc_key_configured() {
+		return '' !== self::enc_key();
+	}
+
+	public static function is_webhook_secret_configured() {
+		return '' !== self::webhook_secret();
+	}
+
+	public static function is_client_id_configured() {
+		return '' !== self::client_id();
+	}
+
+	public static function is_client_secret_configured() {
+		return '' !== self::client_secret();
+	}
+
+	public static function is_shop_id_configured() {
+		return '' !== self::shop_id();
 	}
 
 	public static function test_product_ids() {

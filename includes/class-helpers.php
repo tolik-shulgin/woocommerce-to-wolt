@@ -11,7 +11,8 @@ class BMagniv_Wolt_Helpers {
 
 	/**
 	 * Calculate Wolt price from WooCommerce price.
-	 * Wolt price = WC price + markup% (default 30%).
+	 * Wolt price = WC price + markup% (default 30%), then round UP to nearest .90 ending.
+	 * Examples: 199.90 * 1.3 = 259.87 -> 259.90; 260.10 -> 260.90
 	 *
 	 * @param float $wc_price WooCommerce price (major units, e.g., 100.00)
 	 * @return float Wolt price (major units, decimal)
@@ -19,8 +20,30 @@ class BMagniv_Wolt_Helpers {
 	public static function calculate_wolt_price( $wc_price ) {
 		try {
 			$markup = BMagniv_Wolt_Config::price_markup_percent();
-			$wolt_price = round( $wc_price * ( 1 + $markup / 100 ), 2 );
-			BMagniv_Wolt_Log::info( 'חישוב מחיר וולט', array( 'wc_price' => $wc_price, 'markup' => $markup, 'wolt_price' => $wolt_price ) );
+			$raw_price = $wc_price * ( 1 + $markup / 100 );
+			
+			// Round UP to nearest .90 ending
+			// e.g., 259.87 -> 259.90; 259.10 -> 259.90; 259.95 -> 260.90
+			$integer_part = floor( $raw_price );
+			$decimal_part = $raw_price - $integer_part;
+			
+			if ( $decimal_part <= 0.90 ) {
+				$wolt_price = $integer_part + 0.90;
+			} else {
+				$wolt_price = $integer_part + 1.90;
+			}
+			
+			// Handle edge case where we cross integer boundary (e.g., 259.95 -> 260.90)
+			if ( $wolt_price - $raw_price > 1.0 ) {
+				$wolt_price = $integer_part + 0.90;
+			}
+			
+			BMagniv_Wolt_Log::info( 'חישוב מחיר וולט', array( 
+				'wc_price' => $wc_price, 
+				'markup' => $markup, 
+				'raw_price' => $raw_price,
+				'wolt_price' => $wolt_price 
+			) );
 			return $wolt_price;
 		} catch ( Exception $e ) {
 			BMagniv_Wolt_Log::exception( $e, array( 'wc_price' => $wc_price ) );
@@ -51,7 +74,8 @@ class BMagniv_Wolt_Helpers {
 
 	/**
 	 * Get product external ID for Wolt mapping.
-	 * Uses product SKU if available, otherwise post ID.
+	 * Returns the raw SKU for simple products, variation SKU for variations.
+	 * Falls back to WC post ID if no SKU.
 	 *
 	 * @param WC_Product $product
 	 * @return string
@@ -59,9 +83,9 @@ class BMagniv_Wolt_Helpers {
 	public static function get_product_external_id( $product ) {
 		$sku = $product->get_sku();
 		if ( $sku ) {
-			return 'sku_' . $sku;
+			return $sku; // Return raw SKU without prefix
 		}
-		return 'wc_' . $product->get_id();
+		return (string) $product->get_id(); // Fallback to WC ID
 	}
 
 	/**
@@ -86,7 +110,7 @@ class BMagniv_Wolt_Helpers {
 			'enabled'       => $in_stock && 'publish' === $product->get_status(),
 			'delivery_methods' => array( 'homedelivery', 'takeaway' ),
 			'quantity'      => $manage_stock && null !== $stock ? (int) $stock : 0,
-			'sales_tax_percentage' => 17.0, // Israel VAT
+			'sales_tax_percentage' => 18.0, // Israel VAT updated to 18%
 		);
 
 		$image_id = $product->get_image_id();
@@ -119,16 +143,22 @@ class BMagniv_Wolt_Helpers {
 	 * Build PATCH payload for inventory update.
 	 *
 	 * @param string $external_id
-	 * @param int    $quantity
+	 * @param int|null $quantity - null for products without stock management
 	 * @param bool   $in_stock
 	 * @return array
 	 */
 	public static function build_inventory_patch( $external_id, $quantity, $in_stock ) {
-		return array(
+		$patch = array(
 			'external_id' => $external_id,
-			'inventory'   => max( 0, (int) $quantity ),
 			'in_stock'    => (bool) $in_stock,
 		);
+
+		// Only include inventory for products with stock management
+		if ( null !== $quantity ) {
+			$patch['inventory'] = max( 0, (int) $quantity );
+		}
+
+		return $patch;
 	}
 
 	/**

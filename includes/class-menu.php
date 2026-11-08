@@ -1,7 +1,7 @@
 <?php
 /**
  * Menu synchronization with Wolt.
- * Handles: full menu push, price updates, inventory updates.
+ * Handles: price updates, inventory updates (PATCH only - no full menu push).
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -55,6 +55,7 @@ class BMagniv_Wolt_Menu {
 
 	/**
 	 * Process the batch sync queue (runs every 10 minutes via cron).
+	 * Only removes successfully sent items from queue.
 	 */
 	public static function process_batch() {
 		try {
@@ -94,33 +95,49 @@ class BMagniv_Wolt_Menu {
 				return;
 			}
 
+			$successfully_synced = array();
+
 			// Process each venue
 			foreach ( $venues as $venue ) {
-				self::sync_products_to_venue( $venue->wolt_venue_id, $queue );
+				$venue_synced = self::sync_products_to_venue( $venue->wolt_venue_id, $queue );
+				if ( is_array( $venue_synced ) ) {
+					$successfully_synced = array_merge( $successfully_synced, $venue_synced );
+				}
 			}
 
-			// Clear queue after processing
-			update_option( 'bmagniv_wolt_sync_queue', array(), false );
-			BMagniv_Wolt_Log::info( 'עיבוד תור סנכרון הושלם', array( 'processed_count' => count( $queue ) ) );
+			// Only remove successfully synced items from queue
+			if ( ! empty( $successfully_synced ) ) {
+				$queue = array_values( array_diff( $queue, $successfully_synced ) );
+				update_option( 'bmagniv_wolt_sync_queue', $queue, false );
+				BMagniv_Wolt_Log::info( 'עיבוד תור סנכרון הושלם', array(
+					'total' => count( $queue ) + count( $successfully_synced ),
+					'synced' => count( $successfully_synced ),
+					'remaining' => count( $queue ),
+				) );
+			} else {
+				BMagniv_Wolt_Log::warning( 'סנכרון לא הצליח, התור נשאר ללא שינוי', array( 'queue_size' => count( $queue ) ) );
+			}
 		} catch ( Exception $e ) {
 			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'process_batch' ) );
 		}
 	}
 
 	/**
-	 * Check if we're in production mode (actually send to Wolt).
+	 * Check if we're in production mode for menu sync.
 	 *
 	 * @return bool
 	 */
 	private static function is_production() {
-		return BMagniv_Wolt_Config::is_production_mode();
+		return BMagniv_Wolt_Config::is_sync_production_mode();
 	}
 
 	/**
 	 * Sync queued products to a specific venue.
+	 * Returns array of successfully synced product IDs.
 	 *
 	 * @param string $venue_id
 	 * @param array  $product_ids
+	 * @return array
 	 */
 	private static function sync_products_to_venue( $venue_id, $product_ids ) {
 		$is_production = self::is_production();
@@ -145,7 +162,9 @@ class BMagniv_Wolt_Menu {
 			$stock = $product->get_stock_quantity();
 			$manage_stock = $product->get_manage_stock();
 			$in_stock = $product->is_in_stock();
-			$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : 0;
+
+			// For products without stock management, don't send quantity (0), only in_stock
+			$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : null;
 
 			$sync_details['items'][] = array(
 				'product_id'    => $product_id,
@@ -165,7 +184,7 @@ class BMagniv_Wolt_Menu {
 
 		if ( ! $is_production ) {
 			BMagniv_Wolt_Log::info( '[DRY RUN] מצב בדיקה - מה היה נשלח לוולט', $sync_details );
-			return;
+			return array();
 		}
 
 		BMagniv_Wolt_Log::info( 'שולח עדכונים לוולט (Production)', $sync_details );
@@ -173,7 +192,7 @@ class BMagniv_Wolt_Menu {
 		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
 		if ( ! $token ) {
 			BMagniv_Wolt_Log::error( 'אין טוקן פעיל לסנכרון', array( 'venue' => $venue_id ) );
-			return;
+			return array();
 		}
 
 		$price_patches = array();
@@ -192,11 +211,11 @@ class BMagniv_Wolt_Menu {
 				$manage_stock = $product->get_manage_stock();
 				$in_stock = $product->is_in_stock();
 
-				// Build price patch (minor units)
+				// Build price patch (minor units) - always send price
 				$price_patches[] = BMagniv_Wolt_Helpers::build_price_patch( $external_id, $wc_price );
 
-				// Build inventory patch
-				$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : 0;
+				// Build inventory patch - only send quantity if stock is managed
+				$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : null;
 				$inventory_patches[] = BMagniv_Wolt_Helpers::build_inventory_patch( $external_id, $quantity, $in_stock );
 
 			} catch ( Exception $e ) {
@@ -204,15 +223,37 @@ class BMagniv_Wolt_Menu {
 			}
 		}
 
+		$successfully_synced = array();
+
 		// Send price updates if any
 		if ( ! empty( $price_patches ) ) {
-			self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $price_patches ), 'price' );
+			$price_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $price_patches ), 'price' );
+			if ( $price_result ) {
+				$successfully_synced = array_merge( $successfully_synced, array_column( $price_patches, 'external_id' ) );
+			}
 		}
 
 		// Send inventory updates if any
 		if ( ! empty( $inventory_patches ) ) {
-			self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $inventory_patches ), 'inventory' );
+			$inventory_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $inventory_patches ), 'inventory' );
+			if ( $inventory_result ) {
+				$successfully_synced = array_merge( $successfully_synced, array_column( $inventory_patches, 'external_id' ) );
+			}
 		}
+
+		// Map external_ids back to product_ids for queue removal
+		$successfully_synced_products = array();
+		foreach ( $product_ids as $product_id ) {
+			$product = wc_get_product( $product_id );
+			if ( $product ) {
+				$external_id = BMagniv_Wolt_Helpers::get_product_external_id( $product );
+				if ( in_array( $external_id, $successfully_synced, true ) ) {
+					$successfully_synced_products[] = $product_id;
+				}
+			}
+		}
+
+		return $successfully_synced_products;
 	}
 
 	/**
@@ -262,169 +303,20 @@ class BMagniv_Wolt_Menu {
 	}
 
 	/**
-	 * Full menu push (initial setup).
+	 * Full menu push is DEPRECATED - Wolt creates items, we only update price/stock via PATCH.
+	 * This method is kept for reference but should not be used.
 	 *
 	 * @param string $venue_id
 	 * @return bool
+	 * @deprecated
 	 */
 	public static function push_full_menu( $venue_id ) {
-		try {
-			$is_production = self::is_production();
-
-			$products = wc_get_products( array(
-				'status'  => 'publish',
-				'limit'   => -1,
-				'type'    => array( 'simple', 'variable' ),
-			) );
-
-			// Build detailed log of what will be pushed
-			$push_details = array(
-				'venue'         => $venue_id,
-				'production'    => $is_production,
-				'product_count' => count( $products ),
-				'items'         => array(),
-			);
-
-			$total_items = 0;
-			foreach ( $products as $product ) {
-				$external_id = BMagniv_Wolt_Helpers::get_product_external_id( $product );
-				$wc_price = (float) $product->get_price();
-				$wolt_price = BMagniv_Wolt_Helpers::calculate_wolt_price( $wc_price );
-
-				if ( $product->is_type( 'variable' ) ) {
-					$variations = $product->get_available_variations();
-					$total_items += count( $variations );
-					foreach ( $variations as $var_data ) {
-						$variation = wc_get_product( $var_data['variation_id'] );
-						if ( $variation ) {
-							$var_price = (float) $variation->get_price();
-							$var_wolt_price = $var_price > 0 
-								? round( $var_price * ( 1 + BMagniv_Wolt_Config::price_markup_percent() / 100 ), 2 )
-								: $wolt_price;
-							$push_details['items'][] = array(
-								'product_id'  => $product->get_id(),
-								'name'        => $product->get_name(),
-								'type'        => 'variation',
-								'variation_id'=> $var_data['variation_id'],
-								'sku'         => $product->get_sku(), // parent SKU
-								'external_id' => $external_id,
-								'wc_price'    => $var_price,
-								'wolt_price'  => $var_wolt_price,
-							);
-						}
-					}
-				} else {
-					$total_items++;
-					$push_details['items'][] = array(
-						'product_id'  => $product->get_id(),
-						'name'        => $product->get_name(),
-						'type'        => 'simple',
-						'sku'         => $product->get_sku(),
-						'external_id' => $external_id,
-						'wc_price'    => $wc_price,
-						'wolt_price'  => $wolt_price,
-					);
-				}
-			}
-
-			$push_details['total_items'] = $total_items;
-
-			if ( ! $is_production ) {
-				BMagniv_Wolt_Log::info( '[DRY RUN] תפריט מלא - מה היה נדחף לוולט', $push_details );
-				return true;
-			}
-
-			BMagniv_Wolt_Log::info( 'דוחף תפריט מלא לוולט (Production)', $push_details );
-
-			$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
-			if ( ! $token ) {
-				BMagniv_Wolt_Log::error( 'אין טוקן פעיל לדחיפת תפריט מלא', array( 'venue' => $venue_id ) );
-				return false;
-			}
-
-			$categories = array();
-			$items = array();
-
-			foreach ( $products as $product ) {
-				if ( $product->is_type( 'variable' ) ) {
-					$variations = $product->get_available_variations();
-					foreach ( $variations as $var_data ) {
-						$variation = wc_get_product( $var_data['variation_id'] );
-						if ( $variation ) {
-							$items[] = BMagniv_Wolt_Helpers::build_menu_item( $variation );
-						}
-					}
-				} else {
-					$items[] = BMagniv_Wolt_Helpers::build_menu_item( $product );
-				}
-			}
-
-			// Group items by category
-			$cat_map = array();
-			foreach ( $products as $product ) {
-				$cats = $product->get_category_ids();
-				foreach ( $cats as $cat_id ) {
-					$cat = get_term( $cat_id, 'product_cat' );
-					if ( $cat && ! is_wp_error( $cat ) ) {
-						$cat_map[ $cat->term_id ] = array(
-							'id'   => 'cat_' . $cat->term_id,
-							'name' => array( array( 'lang' => 'he', 'value' => $cat->name ) ),
-						);
-					}
-				}
-			}
-
-			$categories = array_values( $cat_map );
-
-			$payload = array(
-				'id'               => 'menu_' . $venue_id,
-				'currency'         => 'ILS',
-				'primary_language' => 'he',
-				'categories'       => array(
-					array(
-						'id'    => 'all',
-						'name'  => array( array( 'lang' => 'he', 'value' => 'כל המוצרים' ) ),
-						'items' => $items,
-					),
-				),
-			);
-
-			$r = wp_remote_post(
-				BMagniv_Wolt_Config::host( 'api' ) . '/v1/restaurants/' . rawurlencode( $venue_id ) . '/menu',
-				array(
-					'timeout' => 60,
-					'headers' => array(
-						'Authorization' => 'Bearer ' . $token,
-						'Content-Type'  => 'application/json',
-						'Accept'        => 'application/json',
-					),
-					'body'    => wp_json_encode( $payload ),
-				)
-			);
-
-			if ( is_wp_error( $r ) ) {
-				BMagniv_Wolt_Log::error( 'דחיפת תפריט מלא נכשלה', array( 'venue' => $venue_id, 'error' => $r->get_error_message() ) );
-				return false;
-			}
-
-			$code = (int) wp_remote_retrieve_response_code( $r );
-			$response = wp_remote_retrieve_body( $r );
-
-			if ( $code >= 200 && $code < 300 ) {
-				BMagniv_Wolt_Log::info( 'תפריט מלא נדחף בהצלחה', array( 'venue' => $venue_id, 'http' => $code, 'items' => count( $items ) ) );
-				return true;
-			}
-
-			BMagniv_Wolt_Log::error( 'דחיפת תפריט מלא החזירה שגיאה', array( 'venue' => $venue_id, 'http' => $code, 'response' => substr( $response, 0, 2000 ) ) );
-			return false;
-		} catch ( Exception $e ) {
-			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'push_full_menu', 'venue' => $venue_id ) );
-			return false;
-		}
+		BMagniv_Wolt_Log::warning( 'push_full_menu is deprecated - Wolt creates items via their UI, we only sync price/stock via PATCH', array( 'venue' => $venue_id ) );
+		return false;
 	}
 
 	/**
-	 * Admin action for manual menu sync.
+	 * Admin action for manual menu sync (batch only).
 	 */
 	public static function action_sync_menu() {
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -433,18 +325,14 @@ class BMagniv_Wolt_Menu {
 		check_admin_referer( 'bmagniv_wolt_sync_menu' );
 
 		$venue_id = isset( $_POST['venue'] ) ? sanitize_text_field( wp_unslash( $_POST['venue'] ) ) : '';
-		$type     = isset( $_POST['sync_type'] ) ? sanitize_text_field( wp_unslash( $_POST['sync_type'] ) ) : 'full';
+		$type     = isset( $_POST['sync_type'] ) ? sanitize_text_field( wp_unslash( $_POST['sync_type'] ) ) : 'batch';
 
 		try {
 			$ok = false;
-			if ( 'full' === $type && $venue_id ) {
-				$ok = self::push_full_menu( $venue_id );
-			} elseif ( 'batch' === $type ) {
+			if ( 'batch' === $type && $venue_id ) {
 				$queue = get_option( 'bmagniv_wolt_sync_queue', array() );
-				if ( $venue_id ) {
-					self::sync_products_to_venue( $venue_id, $queue );
-					$ok = true;
-				}
+				self::sync_products_to_venue( $venue_id, $queue );
+				$ok = true;
 			}
 
 			$msg = $ok ? 'menu_sync_ok' : 'menu_sync_failed';

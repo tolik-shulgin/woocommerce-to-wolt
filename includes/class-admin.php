@@ -116,8 +116,11 @@ class BMagniv_Wolt_Admin {
 		$markup = isset( $_POST['bmagniv_wolt_price_markup'] ) ? max( 0, (int) $_POST['bmagniv_wolt_price_markup'] ) : 30;
 		update_option( 'bmagniv_wolt_price_markup', $markup );
 
-		$production_mode = isset( $_POST['bmagniv_wolt_production_mode'] ) ? 1 : 0;
-		update_option( 'bmagniv_wolt_production_mode', $production_mode );
+		$orders_production = isset( $_POST['bmagniv_wolt_production_mode_orders'] ) ? 1 : 0;
+		update_option( 'bmagniv_wolt_production_mode_orders', $orders_production );
+
+		$sync_production = isset( $_POST['bmagniv_wolt_production_mode_sync'] ) ? 1 : 0;
+		update_option( 'bmagniv_wolt_production_mode_sync', $sync_production );
 
 		$shop_id = isset( $_POST['bmagniv_wolt_shop_id'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_shop_id'] ) ) : '';
 		update_option( 'bmagniv_wolt_shop_id', $shop_id );
@@ -137,7 +140,18 @@ class BMagniv_Wolt_Admin {
 		$test_product_ids = isset( $_POST['bmagniv_wolt_test_product_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_test_product_ids'] ) ) : '';
 		update_option( 'bmagniv_wolt_test_product_ids', $test_product_ids );
 
-		BMagniv_Wolt_Log::info( 'הגדרות נשמרו', array( 'log_to_file' => $log_to_file, 'price_markup' => $markup, 'production_mode' => $production_mode, 'has_shop_id' => ! empty( $shop_id ), 'has_client_id' => ! empty( $client_id ), 'has_client_secret' => ! empty( $client_secret ), 'has_enc_key' => ! empty( $enc_key ), 'has_webhook_secret' => ! empty( $webhook_secret ), 'test_product_ids' => $test_product_ids ) );
+		BMagniv_Wolt_Log::info( 'הגדרות נשמרו', array( 
+			'log_to_file' => $log_to_file, 
+			'price_markup' => $markup, 
+			'orders_production' => $orders_production, 
+			'sync_production' => $sync_production, 
+			'has_shop_id' => ! empty( $shop_id ), 
+			'has_client_id' => ! empty( $client_id ), 
+			'has_client_secret' => ! empty( $client_secret ), 
+			'has_enc_key' => ! empty( $enc_key ), 
+			'has_webhook_secret' => ! empty( $webhook_secret ), 
+			'test_product_ids' => $test_product_ids 
+		) );
 		self::back( array( 'wolt_msg' => 'settings_saved' ) );
 	}
 
@@ -416,37 +430,61 @@ class BMagniv_Wolt_Admin {
 			'<tr><th scope="row">תוספת מחיר לוולט (%%%%)</th><td><input type="number" name="bmagniv_wolt_price_markup" value="%d" min="0" max="200" step="1" style="width:80px"> אחוז תוספת על מחיר ווקומרס (ברירת מחדל: 30%%)</td></tr>',
 			esc_attr( $markup )
 		);
-		$production_mode = get_option( 'bmagniv_wolt_production_mode', false );
+		$orders_production = get_option( 'bmagniv_wolt_production_mode_orders', false );
+		$sync_production = get_option( 'bmagniv_wolt_production_mode_sync', false );
 		printf(
-			'<tr><th scope="row">מצב ייצור (Production)</th><td><label><input type="checkbox" name="bmagniv_wolt_production_mode" value="1" %s> הפעל מצב ייצור - שולח שינויים אמיתיים לוולט</label><p class="description">כאשר כבוי (ברירת מחדל): רק מתעד מה היה נשלח, לא מבצע קריאות API אמיתיות. <strong>הפעל רק כשאתה מוכן לשלוח ל-2000+ מוצרים.</strong></p></td></tr>',
-			checked( $production_mode, true, false )
+			'<tr><th scope="row">מצב ייצור - הזמנות</th><td><label><input type="checkbox" name="bmagniv_wolt_production_mode_orders" value="1" %s> הפעל מצב ייצור להזמנות (קבל הזמנות מוולט)</label><p class="description">כאשר כבוי: רק רושם התראות. <strong>הפעל רק כשמוכן לקבל הזמנות אמיתיות.</strong></p></td></tr>',
+			checked( $orders_production, true, false )
+		);
+		printf(
+			'<tr><th scope="row">מצב ייצור - סנכרון מוצרים</th><td><label><input type="checkbox" name="bmagniv_wolt_production_mode_sync" value="1" %s> הפעל מצב ייצור לסנכרון (שלח מחיר/מלאי לוולט)</label><p class="description">כאשר כבוי: רק רושם מה היה נשלח. <strong>הפעל רק כשמוכן לסנכרן מוצרים אמיתיים.</strong></p></td></tr>',
+			checked( $sync_production, true, false )
 		);
 
-		// Wolt API Credentials
-		$shop_id = BMagniv_Wolt_Config::shop_id();
+		// Wolt API Credentials - show status instead of values
+		$shop_id_configured = BMagniv_Wolt_Config::is_shop_id_configured();
+		$shop_id_display = $shop_id_configured ? 'מוגדר' : 'חסר';
 		printf(
-			'<tr><th scope="row">Shop ID</th><td><input type="text" name="bmagniv_wolt_shop_id" value="%s" style="width:400px" placeholder="Shop ID (e.g., ramat-gan-7965)"><p class="description">מזהה החנות בוולט (ניתן גם ב-wp-config: BMAGNIV_WOLT_SHOP_ID)</p></td></tr>',
-			esc_attr( $shop_id )
+			'<tr><th scope="row">Shop ID</th><td><strong>%s</strong>%s<p class="description">מזהה החנות בוולט. %s</p></td></tr>',
+			esc_html( $shop_id_display ),
+			$shop_id_configured ? '' : ' <span style="color:#d63638">(לא מוגדר)</span>',
+			$shop_id_configured ? 'מוגדר ב-wp-config או בהגדרות' : 'נדרש הגדרה ב-wp-config (BMAGNIV_WOLT_SHOP_ID) או במסד הנתונים'
 		);
-		$client_id = BMagniv_Wolt_Config::client_id();
+
+		$client_id_configured = BMagniv_Wolt_Config::is_client_id_configured();
+		$client_id_display = $client_id_configured ? 'מוגדר' : 'חסר';
 		printf(
-			'<tr><th scope="row">Client ID</th><td><input type="text" name="bmagniv_wolt_client_id" value="%s" style="width:400px" placeholder="Wolt Client ID"><p class="description">מזהה לקוח של וולט (ניתן גם ב-wp-config: BMAGNIV_WOLT_CLIENT_ID)</p></td></tr>',
-			esc_attr( $client_id )
+			'<tr><th scope="row">Client ID</th><td><strong>%s</strong>%s<p class="description">מזהה לקוח של וולט. %s</p></td></tr>',
+			esc_html( $client_id_display ),
+			$client_id_configured ? '' : ' <span style="color:#d63638">(לא מוגדר)</span>',
+			$client_id_configured ? 'מוגדר ב-wp-config (BMAGNIV_WOLT_CLIENT_ID) או בהגדרות' : 'נדרש הגדרה'
 		);
-		$client_secret = BMagniv_Wolt_Config::client_secret();
+
+		$client_secret_configured = BMagniv_Wolt_Config::is_client_secret_configured();
+		$client_secret_display = $client_secret_configured ? 'מוגדר' : 'חסר';
 		printf(
-			'<tr><th scope="row">Client Secret</th><td><input type="password" name="bmagniv_wolt_client_secret" value="%s" style="width:400px" placeholder="Wolt Client Secret"><p class="description">סוד לקוח של וולט (ניתן גם ב-wp-config: BMAGNIV_WOLT_CLIENT_SECRET)</p></td></tr>',
-			esc_attr( $client_secret )
+			'<tr><th scope="row">Client Secret</th><td><strong>%s</strong>%s<p class="description">סוד לקוח של וולט. %s</p></td></tr>',
+			esc_html( $client_secret_display ),
+			$client_secret_configured ? '' : ' <span style="color:#d63638">(לא מוגדר)</span>',
+			$client_secret_configured ? 'מוגדר' : 'נדרש הגדרה'
 		);
-		$enc_key = BMagniv_Wolt_Config::enc_key();
+
+		$enc_key_configured = BMagniv_Wolt_Config::is_enc_key_configured();
+		$enc_key_display = $enc_key_configured ? 'מוגדר' : 'חסר';
 		printf(
-			'<tr><th scope="row">Encryption Key</th><td><input type="password" name="bmagniv_wolt_enc_key" value="%s" style="width:400px" placeholder="Encryption Key (32+ chars)"><p class="description">מפתח הצפנה לטוקנים (ניתן גם ב-wp-config: BMAGNIV_WOLT_ENC_KEY). <strong>חובה לשמירת טוקנים!</strong></p></td></tr>',
-			esc_attr( $enc_key )
+			'<tr><th scope="row">Encryption Key</th><td><strong>%s</strong>%s<p class="description">מפתח הצפנה לטוקנים. %s</p></td></tr>',
+			esc_html( $enc_key_display ),
+			$enc_key_configured ? '' : ' <span style="color:#d63638">(לא מוגדר)</span>',
+			$enc_key_configured ? 'מוגדר' : 'נדרש הגדרה'
 		);
-		$webhook_secret = BMagniv_Wolt_Config::webhook_secret();
+
+		$webhook_secret_configured = BMagniv_Wolt_Config::is_webhook_secret_configured();
+		$webhook_secret_display = $webhook_secret_configured ? 'מוגדר' : 'חסר';
 		printf(
-			'<tr><th scope="row">Webhook Secret</th><td><input type="password" name="bmagniv_wolt_webhook_secret" value="%s" style="width:400px" placeholder="Webhook Secret (32+ chars)"><p class="description">סוד וובהוק (ניתן גם ב-wp-config: BMAGNIV_WOLT_WEBHOOK_SECRET). צור עם: wp bmagniv-wolt generate-secret</p></td></tr>',
-			esc_attr( $webhook_secret )
+			'<tr><th scope="row">Webhook Secret</th><td><strong>%s</strong>%s<p class="description">סוד וובהוק. %s</p></td></tr>',
+			esc_html( $webhook_secret_display ),
+			$webhook_secret_configured ? '' : ' <span style="color:#d63638">(לא מוגדר)</span>',
+			$webhook_secret_configured ? 'מוגדר' : 'נדרש הגדרה'
 		);
 
 		$test_product_ids = get_option( 'bmagniv_wolt_test_product_ids', '' );
@@ -560,14 +598,12 @@ class BMagniv_Wolt_Admin {
 		// Menu sync section
 		if ( $venues ) {
 			echo '<h2>סנכרון תפריט</h2>';
+			echo '<p class="description">וולט מקימים את הפריטים בממשק שלהם. התוסף רק מעדכן מחיר, זמינות ומלאי דרך PATCH (אין דחיפת תפריט מלא).</p>';
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-bottom:16px">';
 			wp_nonce_field( 'bmagniv_wolt_sync_menu' );
 			echo '<input type="hidden" name="action" value="bmagniv_wolt_sync_menu">';
+			echo '<input type="hidden" name="sync_type" value="batch">';
 			echo '<table class="form-table" style="max-width:900px"><tbody>';
-			echo '<tr><th scope="row">סוג סנכרון</th><td><select name="sync_type" style="width:300px">';
-			echo '<option value="full">דחיפת תפריט מלא (POST menu)</option>';
-			echo '<option value="batch">עדכון מחיר/מלאי למוצרים בתור (PATCH)</option>';
-			echo '</select></td></tr>';
 			echo '<tr><th scope="row">חנות</th><td><select name="venue" style="width:300px">';
 			foreach ( $venues as $v ) {
 				if ( 'replaced' !== $v->status ) {
@@ -576,7 +612,7 @@ class BMagniv_Wolt_Admin {
 			}
 			echo '</select><p class="description">בחר את החנות לסנכרון</p></td></tr>';
 			echo '</tbody></table>';
-			echo '<p><button class="button button-secondary" type="submit">סנכרן עכשיו</button></p>';
+			echo '<p><button class="button button-secondary" type="submit">סנכרן עכשיו (PATCH מחיר/מלאי)</button></p>';
 			echo '</form>';
 
 			// Queue status
