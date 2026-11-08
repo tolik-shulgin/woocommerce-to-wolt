@@ -40,7 +40,6 @@ class BMagniv_Wolt_Admin {
 		add_action( 'admin_post_bmagniv_wolt_test', array( __CLASS__, 'action_test' ) );
 		add_action( 'admin_post_bmagniv_wolt_save_settings', array( __CLASS__, 'action_save_settings' ) );
 		add_action( 'admin_post_bmagniv_wolt_run_test', array( __CLASS__, 'action_run_test' ) );
-		add_action( 'admin_post_bmagniv_wolt_sync_menu', array( __CLASS__, 'action_sync_menu' ) );
 		add_action( 'admin_post_bmagniv_wolt_create_export', array( __CLASS__, 'action_create_export' ) );
 		add_action( 'admin_post_bmagniv_wolt_download_export', array( __CLASS__, 'action_download_export' ) );
 	}
@@ -122,34 +121,18 @@ class BMagniv_Wolt_Admin {
 		$sync_production = isset( $_POST['bmagniv_wolt_production_mode_sync'] ) ? 1 : 0;
 		update_option( 'bmagniv_wolt_production_mode_sync', $sync_production );
 
-		$shop_id = isset( $_POST['bmagniv_wolt_shop_id'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_shop_id'] ) ) : '';
-		update_option( 'bmagniv_wolt_shop_id', $shop_id );
-
-		$client_id = isset( $_POST['bmagniv_wolt_client_id'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_client_id'] ) ) : '';
-		update_option( 'bmagniv_wolt_client_id', $client_id );
-
-		$client_secret = isset( $_POST['bmagniv_wolt_client_secret'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_client_secret'] ) ) : '';
-		update_option( 'bmagniv_wolt_client_secret', $client_secret );
-
-		$enc_key = isset( $_POST['bmagniv_wolt_enc_key'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_enc_key'] ) ) : '';
-		update_option( 'bmagniv_wolt_enc_key', $enc_key );
-
-		$webhook_secret = isset( $_POST['bmagniv_wolt_webhook_secret'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_webhook_secret'] ) ) : '';
-		update_option( 'bmagniv_wolt_webhook_secret', $webhook_secret );
-
 		$test_product_ids = isset( $_POST['bmagniv_wolt_test_product_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['bmagniv_wolt_test_product_ids'] ) ) : '';
 		update_option( 'bmagniv_wolt_test_product_ids', $test_product_ids );
+
+		// Secrets (shop_id, client_id, client_secret, enc_key, webhook_secret) are ONLY from wp-config.php constants.
+		// Do NOT save from POST - they are read-only in admin UI.
+		// This prevents accidental overwrite and ensures production uses only constants.
 
 		BMagniv_Wolt_Log::info( 'הגדרות נשמרו', array( 
 			'log_to_file' => $log_to_file, 
 			'price_markup' => $markup, 
 			'orders_production' => $orders_production, 
 			'sync_production' => $sync_production, 
-			'has_shop_id' => ! empty( $shop_id ), 
-			'has_client_id' => ! empty( $client_id ), 
-			'has_client_secret' => ! empty( $client_secret ), 
-			'has_enc_key' => ! empty( $enc_key ), 
-			'has_webhook_secret' => ! empty( $webhook_secret ), 
 			'test_product_ids' => $test_product_ids 
 		) );
 		self::back( array( 'wolt_msg' => 'settings_saved' ) );
@@ -209,9 +192,10 @@ class BMagniv_Wolt_Admin {
 			case 'price_calc':
 				$wc_price = 100; // test price
 				$wolt_price = BMagniv_Wolt_Helpers::calculate_wolt_price( $wc_price );
-				$expected = round( $wc_price * 1.3, 2 );
+				// With 30% markup: 100 * 1.3 = 130, rounded up to .90 = 130.90
+				$expected = 130.90;
 				$ok = abs( $wolt_price - $expected ) < 0.01;
-				return array( 'ok' => $ok, 'message' => "מחיר ווקומרס: {$wc_price}, מחיר וולט מחושב: {$wolt_price}, צפוי: {$expected}" );
+				return array( 'ok' => $ok, 'message' => "מחיר ווקומרס: {$wc_price}, מחיר וולט מחושב: {$wolt_price}, צפוי (עם עיגול ל-.90): {$expected}" );
 
 			case 'test_credentials':
 				$client_id = BMagniv_Wolt_Config::client_id();
@@ -356,6 +340,13 @@ class BMagniv_Wolt_Admin {
 		$filename = isset( $_GET['file'] ) ? sanitize_text_field( wp_unslash( $_GET['file'] ) ) : '';
 		if ( empty( $filename ) ) {
 			wp_die( 'קובץ לא נמצא' );
+		}
+
+		// Security: prevent path traversal
+		$filename = basename( $filename );
+		// Validate filename pattern: bmagniv-wolt-export-YYYYMMDD-HHMMSS.csv|xlsx
+		if ( ! preg_match( '/^bmagniv-wolt-export-\d{8}-\d{6}\.(csv|xlsx)$/', $filename ) ) {
+			wp_die( 'שם קובץ לא תקין' );
 		}
 
 		$filepath = WP_CONTENT_DIR . '/' . $filename;

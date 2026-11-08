@@ -56,6 +56,10 @@ class BMagniv_Wolt_Config {
 		if ( $val ) {
 			return $val;
 		}
+		// In production, shop_id must come from constant only
+		if ( 'production' === self::env() ) {
+			return '';
+		}
 		return get_option( 'bmagniv_wolt_shop_id', '' );
 	}
 
@@ -64,6 +68,10 @@ class BMagniv_Wolt_Config {
 		if ( $val ) {
 			return $val;
 		}
+		// In production, client_id must come from constant only
+		if ( 'production' === self::env() ) {
+			return '';
+		}
 		return get_option( 'bmagniv_wolt_client_id', '' );
 	}
 
@@ -71,6 +79,10 @@ class BMagniv_Wolt_Config {
 		$val = self::get( 'BMAGNIV_WOLT_CLIENT_SECRET' );
 		if ( $val ) {
 			return $val;
+		}
+		// In production, client_secret must come from constant only
+		if ( 'production' === self::env() ) {
+			return '';
 		}
 		return get_option( 'bmagniv_wolt_client_secret', '' );
 	}
@@ -139,20 +151,28 @@ class BMagniv_Wolt_Config {
 		return $missing;
 	}
 
-	/** Get webhook secret from constant or option. */
+	/** Get webhook secret from constant only in production, or option in development. */
 	public static function webhook_secret() {
 		$val = self::get( 'BMAGNIV_WOLT_WEBHOOK_SECRET' );
 		if ( $val ) {
 			return $val;
 		}
+		// In production, webhook_secret must come from constant only
+		if ( 'production' === self::env() ) {
+			return '';
+		}
 		return get_option( 'bmagniv_wolt_webhook_secret', '' );
 	}
 
-	/** Get encryption key from constant or option. */
+	/** Get encryption key from constant only in production, or option in development. */
 	public static function enc_key() {
 		$val = self::get( 'BMAGNIV_WOLT_ENC_KEY' );
 		if ( $val ) {
 			return $val;
+		}
+		// In production, enc_key must come from constant only
+		if ( 'production' === self::env() ) {
+			return '';
 		}
 		return get_option( 'bmagniv_wolt_enc_key', '' );
 	}

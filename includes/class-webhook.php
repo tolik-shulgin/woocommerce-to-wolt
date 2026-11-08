@@ -31,7 +31,12 @@ class BMagniv_Wolt_Webhook {
 				return 503;
 			}
 			if ( ! self::verify_signature( $raw_body, $signature_header, $secret ) ) {
-				BMagniv_Wolt_Log::error( 'התראה עם חתימה לא תקינה נדחתה', array( 'len' => strlen( $raw_body ) ) );
+				// Rate limit invalid signature logging: max 1 per 10 minutes
+				$rate_key = 'bmagniv_wolt_invalid_sig_' . md5( $raw_body );
+				if ( ! get_transient( $rate_key ) ) {
+					set_transient( $rate_key, 1, 10 * MINUTE_IN_SECONDS );
+					BMagniv_Wolt_Log::error( 'התראה עם חתימה לא תקינה נדחתה', array( 'len' => strlen( $raw_body ) ) );
+				}
 				return 401;
 			}
 

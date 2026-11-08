@@ -407,8 +407,8 @@ class BMagniv_Wolt_Orders {
 				return false;
 			}
 
-			// Update status based on Wolt status
-			$wolt_status = $order_data['order_status'] ?? '';
+			// Update status based on Wolt status (ensure lowercase)
+			$wolt_status = isset( $order_data['order_status'] ) ? strtolower( $order_data['order_status'] ) : '';
 			self::update_wc_order_status( $wc_order_id, $wolt_status );
 
 			return true;
@@ -426,6 +426,9 @@ class BMagniv_Wolt_Orders {
 	 * @return bool
 	 */
 	public static function update_wc_order_status( $order_id, $wolt_status ) {
+		// Ensure lowercase and support both 'cancelled' and 'canceled'
+		$wolt_status = strtolower( $wolt_status );
+
 		$map = array(
 			'received'     => 'wc-processing',
 			'fetched'      => 'wc-processing',
@@ -435,6 +438,7 @@ class BMagniv_Wolt_Orders {
 			'delivered'    => 'wc-completed',
 			'rejected'     => 'wc-cancelled',
 			'cancelled'    => 'wc-cancelled',
+			'canceled'     => 'wc-cancelled',
 			'refunded'     => 'wc-refunded',
 		);
 
@@ -460,6 +464,13 @@ class BMagniv_Wolt_Orders {
 		}
 
 		$current = $order->get_status();
+
+		// Prevent backward transitions: don't move back from completed or cancelled
+		$terminal_statuses = array( 'wc-completed', 'wc-cancelled', 'wc-refunded', 'wc-failed' );
+		if ( in_array( $current, $terminal_statuses, true ) && $current !== $wc_status ) {
+			BMagniv_Wolt_Log::info( 'מניעת מעבר אחורה מסטטוס סופי', array( 'wc_order_id' => $order->get_id(), 'current' => $current, 'target' => $wc_status ) );
+			return true;
+		}
 
 		// Handle cancellation: restore stock
 		if ( 'wc-cancelled' === $wc_status && 0 !== strpos( $current, 'cancelled' ) ) {

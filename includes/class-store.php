@@ -72,28 +72,29 @@ class BMagniv_Wolt_Store {
 
 		update_option( 'bmagniv_wolt_db_version', BMAGNIV_WOLT_DB_VERSION, false );
 
-		// Auto-generate secrets if not set (out-of-the-box experience)
-		self::maybe_generate_secrets();
+		// Auto-generate secrets ONLY in development environment.
+		// In production, secrets MUST come from wp-config.php constants only.
+		if ( 'development' === BMagniv_Wolt_Config::env() ) {
+			self::maybe_generate_secrets();
+		}
 	}
 
 	/**
-	 * Generate encryption key and webhook secret on first install.
-	 * These are saved to database options so the plugin works immediately.
-	 * Admin can override via wp-config.php constants if needed.
+	 * Generate encryption key and webhook secret on first install (development only).
+	 * These are saved to database options so the plugin works immediately in dev.
+	 * In production, secrets MUST come from wp-config.php constants.
 	 */
 	public static function maybe_generate_secrets() {
 		// Encryption key (64 hex chars = 32 bytes for libsodium)
 		if ( '' === get_option( 'bmagniv_wolt_enc_key', '' ) ) {
 			$enc_key = bin2hex( random_bytes( 32 ) );
 			update_option( 'bmagniv_wolt_enc_key', $enc_key, false );
-			BMagniv_Wolt_Log::info( 'נוצר מפתח הצפנה אוטומטית בהתקנה', array( 'key_prefix' => substr( $enc_key, 0, 8 ) . '...' ) );
 		}
 
 		// Webhook secret (32+ chars for HMAC)
 		if ( '' === get_option( 'bmagniv_wolt_webhook_secret', '' ) ) {
 			$webhook_secret = bin2hex( random_bytes( 32 ) );
 			update_option( 'bmagniv_wolt_webhook_secret', $webhook_secret, false );
-			BMagniv_Wolt_Log::info( 'נוצר סוד וובהוק אוטומטית בהתקנה', array( 'secret_prefix' => substr( $webhook_secret, 0, 8 ) . '...' ) );
 		}
 	}
 

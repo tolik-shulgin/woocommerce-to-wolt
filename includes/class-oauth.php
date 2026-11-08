@@ -57,9 +57,8 @@ class BMagniv_Wolt_OAuth {
 			'token_host'       => $token_host,
 			'client_id'        => $client_id ? substr( $client_id, 0, 8 ) . '...' : 'MISSING',
 			'redirect_url'     => $redirect_url,
-			'state'            => $state,
 			'local_ref'        => BMagniv_Wolt_Config::local_venue_ref(),
-			'activation_link'  => $activation_link,
+			// state and full activation_link intentionally NOT logged for security
 		) );
 
 		return $activation_link;

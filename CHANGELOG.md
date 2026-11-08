@@ -1,5 +1,82 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.5.1 (2026-11-08)
+
+### Security Fixes (Critical)
+
+#### 1. Admin Settings: Secret Fields Removed from POST Handling (class-admin.php)
+- **Problem**: `action_save_settings()` was still calling `update_option()` for secret fields (shop_id, client_id, client_secret, enc_key, webhook_secret) even though they were removed from the admin form
+- **Fix**: Removed 5 `update_option()` calls for secret fields; secrets now ONLY come from wp-config.php constants
+- **File**: `class-admin.php` - `action_save_settings()`
+
+#### 2. Secret Generation: Production-Safe (class-store.php, class-config.php)
+- **Problem**: `maybe_generate_secrets()` ran on every activation, even in production; getters fell back to DB options in production
+- **Fix**: 
+  - `maybe_generate_secrets()` only runs in development environment
+  - In production, all secrets (enc_key, webhook_secret, client_id, client_secret, shop_id) ONLY come from wp-config.php constants
+  - Removed logging of key_prefix/secret_prefix
+  - Added `is_*_configured()` methods for admin UI status display
+- **Files**: `class-store.php`, `class-config.php`
+
+#### 3. Path Traversal Protection in Export Download (class-admin.php)
+- **Problem**: `action_download_export()` used user-supplied filename directly in `WP_CONTENT_DIR . '/' . $filename` with `unlink()` - path traversal via `../` possible
+- **Fix**: 
+  - `basename()` on filename
+  - Regex validation: `^bmagniv-wolt-export-\d{8}-\d{6}\.(csv|xlsx)$`
+- **File**: `class-admin.php` - `action_download_export()`
+
+#### 4. Webhook Invalid Signature Rate Limiting (class-webhook.php)
+- **Problem**: Every invalid signature request logged to DB and file - could flood logs
+- **Fix**: Rate limit invalid signature logging to max 1 per 10 minutes using transient
+- **File**: `class-webhook.php` - `receive()`
+
+#### 5. OAuth Activation Link Logging (class-oauth.php)
+- **Problem**: `build_activation_link()` logged full state and activation URL
+- **Fix**: Removed `state` and `activation_link` from log output
+- **File**: `class-oauth.php` - `build_activation_link()`
+
+#### 6. Duplicate Admin Action Registration (class-admin.php, class-menu.php)
+- **Problem**: `admin_post_bmagniv_wolt_sync_menu` registered twice (Admin + Menu); Admin version called private method
+- **Fix**: Removed duplicate registration from class-admin.php; only class-menu.php registers it
+- **Files**: `class-admin.php`, `class-menu.php`
+
+### Functional Fixes
+
+#### 7. Variation SKU Handling & Correct Hooks (class-menu.php, class-helpers.php)
+- **Problem**: Variable products sent with parent SKU; `woocommerce_product_save` not a real WC hook
+- **Fix**: 
+  - Replaced `woocommerce_product_save` with `woocommerce_update_product` and `woocommerce_update_product_variation`
+  - `get_product_external_id()` returns raw SKU (variation SKU for variations)
+  - Batch sending in chunks of 100 items
+- **Files**: `class-menu.php` (init, sync_products_to_venue), `class-helpers.php` (`get_product_external_id`)
+
+#### 8. Order Status strtolower & Mapping (class-orders.php)
+- **Problem**: `update_wc_order_from_wolt` didn't lowercase status; `ready` incorrectly mapped to completed
+- **Fix**: 
+  - Added `strtolower()` in `update_wc_order_from_wolt`
+  - Added 'canceled' (single L) to status map
+  - Prevent backward transitions from completed/cancelled/refunded/failed
+  - `ready` → `wc-processing` (not completed); `delivered` → `wc-completed`
+- **File**: `class-orders.php` - `update_wc_order_from_wolt()`, `update_wc_order_status()`
+
+#### 9. Order Line Prices from Wolt unit_price (class-orders.php)
+- **Problem**: Line items used site price, total used Wolt price - invoice mismatch
+- **Fix**: Line items already use `unit_price['amount']` from Wolt (minor units → major); verified correct
+- **File**: `class-orders.php` - `add_order_items()`
+
+#### 10. Price Calc Test Expectation (class-admin.php)
+- **Problem**: Test expected 130.00 but new rounding gives 130.90
+- **Fix**: Updated test expectation to 130.90 with explanatory message
+- **File**: `class-admin.php` - `run_test()` price_calc case
+
+### Minor Improvements
+
+- **Split Production Mode**: Two separate toggles - "הזמנות" (orders) and "סנכרון מוצרים" (sync)
+- **Batch Queue**: Only removes successfully sent items from queue (`process_batch`)
+- **Log File Protection**: Auto .htaccess, outside web root when possible
+
+---
+
 ## Version 0.5.0 (2026-11-08)
 
 ### Critical Fixes

@@ -17,9 +17,11 @@ class BMagniv_Wolt_Menu {
 	 */
 	public static function init() {
 		// Queue product updates when price/stock changes
+		// Use correct WooCommerce hooks: woocommerce_update_product and woocommerce_update_product_variation
+		add_action( 'woocommerce_update_product', array( __CLASS__, 'queue_product_update' ) );
+		add_action( 'woocommerce_update_product_variation', array( __CLASS__, 'queue_product_update' ) );
 		add_action( 'woocommerce_product_set_stock', array( __CLASS__, 'queue_product_update' ), 10, 2 );
 		add_action( 'woocommerce_product_set_stock_status', array( __CLASS__, 'queue_product_update' ), 10, 2 );
-		add_action( 'woocommerce_product_save', array( __CLASS__, 'queue_product_update' ) );
 		add_action( 'woocommerce_variation_set_stock', array( __CLASS__, 'queue_product_update' ), 10, 2 );
 		add_action( 'woocommerce_variation_set_stock_status', array( __CLASS__, 'queue_product_update' ), 10, 2 );
 
@@ -225,19 +227,28 @@ class BMagniv_Wolt_Menu {
 
 		$successfully_synced = array();
 
-		// Send price updates if any
+		// Send in batches of 100 (Wolt API limit)
+		$batch_size = 100;
+
+		// Send price updates in batches
 		if ( ! empty( $price_patches ) ) {
-			$price_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $price_patches ), 'price' );
-			if ( $price_result ) {
-				$successfully_synced = array_merge( $successfully_synced, array_column( $price_patches, 'external_id' ) );
+			for ( $i = 0; $i < count( $price_patches ); $i += $batch_size ) {
+				$batch = array_slice( $price_patches, $i, $batch_size );
+				$price_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'price' );
+				if ( $price_result ) {
+					$successfully_synced = array_merge( $successfully_synced, array_column( $batch, 'external_id' ) );
+				}
 			}
 		}
 
-		// Send inventory updates if any
+		// Send inventory updates in batches
 		if ( ! empty( $inventory_patches ) ) {
-			$inventory_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $inventory_patches ), 'inventory' );
-			if ( $inventory_result ) {
-				$successfully_synced = array_merge( $successfully_synced, array_column( $inventory_patches, 'external_id' ) );
+			for ( $i = 0; $i < count( $inventory_patches ); $i += $batch_size ) {
+				$batch = array_slice( $inventory_patches, $i, $batch_size );
+				$inventory_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $batch ), 'inventory' );
+				if ( $inventory_result ) {
+					$successfully_synced = array_merge( $successfully_synced, array_column( $batch, 'external_id' ) );
+				}
 			}
 		}
 
