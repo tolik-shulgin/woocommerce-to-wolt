@@ -112,6 +112,9 @@ class BMagniv_Wolt_Admin {
 		$log_to_file = isset( $_POST['bmagniv_wolt_log_to_file'] ) ? 1 : 0;
 		update_option( 'bmagniv_wolt_log_to_file', $log_to_file );
 
+		$debug_logging = isset( $_POST['bmagniv_wolt_debug'] ) ? 1 : 0;
+		update_option( 'bmagniv_wolt_debug', $debug_logging );
+
 		$markup = isset( $_POST['bmagniv_wolt_price_markup'] ) ? max( 0, (int) $_POST['bmagniv_wolt_price_markup'] ) : 30;
 		update_option( 'bmagniv_wolt_price_markup', $markup );
 
@@ -130,6 +133,7 @@ class BMagniv_Wolt_Admin {
 
 		BMagniv_Wolt_Log::info( 'הגדרות נשמרו', array( 
 			'log_to_file' => $log_to_file, 
+			'debug_logging' => $debug_logging, 
 			'price_markup' => $markup, 
 			'orders_production' => $orders_production, 
 			'sync_production' => $sync_production, 
@@ -415,6 +419,11 @@ class BMagniv_Wolt_Admin {
 			checked( $log_enabled, true, false ),
 			esc_html( BMagniv_Wolt_Config::log_file_path() ),
 			esc_html( BMagniv_Wolt_Config::log_file_path() )
+		);
+		$debug_enabled = BMagniv_Wolt_Config::debug_enabled();
+		printf(
+			'<tr><th scope="row">לוג דיבוג - סנכרון מוצרים</th><td><label><input type="checkbox" name="bmagniv_wolt_debug" value="1" %s> הפעל לוג דיבוג</label><p class="description">מופעל כברירת מחדל. רושם בלוג כל עדכון מחיר/כמות של מוצר, אם הוא נכנס לתור הסנכרון לוולט ולמה (כולל מוצרים שדולגים כי לא מפורסמים)</p></td></tr>',
+			checked( $debug_enabled, true, false )
 		);
 		$markup = get_option( 'bmagniv_wolt_price_markup', 30 );
 		printf(

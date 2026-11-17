@@ -133,10 +133,19 @@ class BMagniv_Wolt_Helpers {
 	 */
 	public static function build_price_patch( $external_id, $wc_price ) {
 		$wolt_price = self::calculate_wolt_price( $wc_price );
-		return array(
+		$patch = array(
 			'external_id' => $external_id,
 			'price'       => self::to_minor_units( $wolt_price ), // minor units for PATCH
 		);
+
+		BMagniv_Wolt_Log::debug( '[DEBUG] build_price_patch', array(
+			'external_id' => $external_id,
+			'wc_price'    => $wc_price,
+			'wolt_price'  => $wolt_price,
+			'price_minor' => $patch['price'],
+		) );
+
+		return $patch;
 	}
 
 	/**
@@ -157,6 +166,13 @@ class BMagniv_Wolt_Helpers {
 		if ( null !== $quantity ) {
 			$patch['inventory'] = max( 0, (int) $quantity );
 		}
+
+		BMagniv_Wolt_Log::debug( '[DEBUG] build_inventory_patch', array(
+			'external_id'    => $external_id,
+			'quantity'       => null !== $quantity ? (int) $quantity : null,
+			'in_stock'       => (bool) $in_stock,
+			'inventory_sent' => isset( $patch['inventory'] ) ? $patch['inventory'] : null,
+		) );
 
 		return $patch;
 	}

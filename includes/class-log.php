@@ -10,6 +10,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class BMagniv_Wolt_Log {
 
 	public static function add( $level, $message, $context = array() ) {
+		// Debug entries are only stored when debug logging is enabled (settings page).
+		if ( 'debug' === $level && ! BMagniv_Wolt_Config::debug_enabled() ) {
+			return;
+		}
+
 		global $wpdb;
 		$wpdb->insert(
 			$wpdb->prefix . 'bmagniv_wolt_log',
@@ -47,6 +52,15 @@ class BMagniv_Wolt_Log {
 
 	public static function info( $m, $c = array() ) {
 		self::add( 'info', $m, $c );
+	}
+
+	/** Verbose diagnostic entry - only written when debug logging is enabled in settings. */
+	public static function debug( $m, $c = array() ) {
+		self::add( 'debug', $m, $c );
+	}
+
+	public static function warning( $m, $c = array() ) {
+		self::add( 'warning', $m, $c );
 	}
 
 	public static function error( $m, $c = array() ) {

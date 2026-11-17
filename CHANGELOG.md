@@ -1,5 +1,34 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.5.2 (2026-11-17)
+
+### Critical Fix - Products Not Entering Sync Queue (class-menu.php)
+
+- **Problem**: Products whose price or quantity was updated in the admin never entered `bmagniv_wolt_sync_queue`, so Wolt never received the price/qty update via API.
+- **Root cause**: Coverage of WooCommerce save hooks was incomplete, and `woocommerce_product_set_stock(_status)` was registered with wrong arg counts. Price-only edits (admin edit, quick edit, bulk edit, REST, import) triggered nothing.
+- **Fix**: Now hooks the real WooCommerce save hooks with correct signatures:
+  - `woocommerce_update_product` / `woocommerce_new_product` (admin edit, quick edit, bulk edit, REST, import)
+  - `woocommerce_update_product_variation` / `woocommerce_new_product_variation`
+  - `woocommerce_product_object_updated_props` (logs exactly which props changed - price, regular_price, sale_price, stock_quantity...)
+  - `woocommerce_(product|variation)_set_stock(_status)` with correct arg counts (3 for status hooks)
+- **Guarantees**: Every **published** product whose price or qty is updated enters the sync queue (variations queue their parent too). Non-published products are skipped with a debug log explaining why.
+- **Files**: `class-menu.php`
+
+### Debug Logging (class-menu.php, class-helpers.php, class-log.php, class-config.php, class-admin.php)
+
+- New `debug` log level + `BMagniv_Wolt_Log::debug()`, controlled by a "לוג דיבוג - סנכרון מוצרים" toggle in settings (default: ON).
+- Debug entries now cover the whole price/qty sync pipeline:
+  - Which props changed on each product save (`changed_props`, `sync_triggers`)
+  - Why a product was queued or skipped (hook source, status, price, regular/sale price, stock, manage_stock, in_stock, already-in-queue)
+  - PATCH payload construction (`build_price_patch`, `build_inventory_patch`)
+  - Wolt API PATCH results (sent external_ids, HTTP code, response body)
+
+### Fix - Missing BMagniv_Wolt_Log::warning() (class-log.php)
+
+- **Problem**: `class-menu.php` (`process_batch`, `push_full_menu`) calls `BMagniv_Wolt_Log::warning()` but the method did not exist - a PHP fatal error whenever a batch sync failed.
+- **Fix**: Added `warning()` method.
+- **File**: `class-log.php`
+
 ## Version 0.5.1 (2026-11-08)
 
 ### Security Fixes (Critical)

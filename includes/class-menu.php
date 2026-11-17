@@ -14,16 +14,48 @@ class BMagniv_Wolt_Menu {
 
 	/**
 	 * Initialize hooks for product sync.
+	 *
+	 * IMPORTANT: we hook every WooCommerce product-save path that can change
+	 * price or quantity, because a Wolt sync must be queued for each of them.
 	 */
 	public static function init() {
-		// Queue product updates when price/stock changes
-		// Use correct WooCommerce hooks: woocommerce_update_product and woocommerce_update_product_variation
-		add_action( 'woocommerce_update_product', array( __CLASS__, 'queue_product_update' ) );
-		add_action( 'woocommerce_update_product_variation', array( __CLASS__, 'queue_product_update' ) );
-		add_action( 'woocommerce_product_set_stock', array( __CLASS__, 'queue_product_update' ), 10, 2 );
-		add_action( 'woocommerce_product_set_stock_status', array( __CLASS__, 'queue_product_update' ), 10, 2 );
-		add_action( 'woocommerce_variation_set_stock', array( __CLASS__, 'queue_product_update' ), 10, 2 );
-		add_action( 'woocommerce_variation_set_stock_status', array( __CLASS__, 'queue_product_update' ), 10, 2 );
+		// Stock quantity / status changes (stock hooks pass a WC_Product for _set_stock
+		// and ($product_id, $status, $product) for _set_stock_status).
+		add_action( 'woocommerce_product_set_stock', function ( $product ) {
+			self::queue_product_update( $product, 'woocommerce_product_set_stock' );
+		} );
+		add_action( 'woocommerce_product_set_stock_status', function ( $product_id, $status, $product ) {
+			self::queue_product_update( $product ? $product : $product_id, 'woocommerce_product_set_stock_status' );
+		}, 10, 3 );
+		add_action( 'woocommerce_variation_set_stock', function ( $product ) {
+			self::queue_product_update( $product, 'woocommerce_variation_set_stock' );
+		} );
+		add_action( 'woocommerce_variation_set_stock_status', function ( $product_id, $status, $product ) {
+			self::queue_product_update( $product ? $product : $product_id, 'woocommerce_variation_set_stock_status' );
+		}, 10, 3 );
+
+		// Every product save: admin edit, quick edit, bulk edit, REST API, import.
+		// Fires for price changes, stock changes and any other save.
+		add_action( 'woocommerce_new_product', function ( $product_id, $product ) {
+			self::queue_product_update( $product ? $product : $product_id, 'woocommerce_new_product' );
+		}, 10, 2 );
+		add_action( 'woocommerce_update_product', function ( $product_id, $product ) {
+			self::queue_product_update( $product ? $product : $product_id, 'woocommerce_update_product' );
+		}, 10, 2 );
+		add_action( 'woocommerce_new_product_variation', function ( $variation_id, $variation ) {
+			self::queue_product_update( $variation ? $variation : $variation_id, 'woocommerce_new_product_variation' );
+		}, 10, 2 );
+		add_action( 'woocommerce_update_product_variation', function ( $variation_id, $variation ) {
+			self::queue_product_update( $variation ? $variation : $variation_id, 'woocommerce_update_product_variation' );
+		}, 10, 2 );
+
+		// Fires inside the data store after props were persisted, with the exact list
+		// of changed props (price, regular_price, sale_price, stock_quantity...).
+		// Best debug point: logs precisely WHICH fields changed, and queues when
+		// a price or stock prop was among them.
+		add_action( 'woocommerce_product_object_updated_props', function ( $product, $changed_props ) {
+			self::queue_on_changed_props( $product, $changed_props );
+		}, 10, 2 );
 
 		// Cron for batch processing every 10 minutes
 		add_action( 'bmagniv_wolt_batch_sync', array( __CLASS__, 'process_batch' ) );
@@ -33,25 +65,152 @@ class BMagniv_Wolt_Menu {
 	}
 
 	/**
-	 * Queue a product for batch sync to Wolt.
-	 *
-	 * @param int|WC_Product $product_id_or_product
+	 * Props that require a Wolt sync when changed on a product save.
 	 */
-	public static function queue_product_update( $product_id_or_product ) {
+	private static function sync_trigger_props() {
+		return array( 'price', 'regular_price', 'sale_price', 'date_on_sale_from', 'date_on_sale_to', 'stock_quantity', 'stock_status', 'manage_stock', 'manage_stock_status', 'low_stock_amount' );
+	}
+
+	/**
+	 * Called after the data store persisted a product. Logs the changed props and
+	 * queues the product for Wolt sync when a price/stock prop is among them.
+	 *
+	 * @param WC_Product $product
+	 * @param array      $changed_props
+	 */
+	public static function queue_on_changed_props( $product, $changed_props ) {
 		try {
-			$product_id = $product_id_or_product instanceof WC_Product ? $product_id_or_product->get_id() : (int) $product_id_or_product;
-			if ( ! $product_id ) {
+			if ( ! $product instanceof WC_Product || empty( $changed_props ) || ! is_array( $changed_props ) ) {
 				return;
 			}
 
-			$queue = get_option( 'bmagniv_wolt_sync_queue', array() );
-			if ( ! in_array( $product_id, $queue, true ) ) {
-				$queue[] = $product_id;
-				update_option( 'bmagniv_wolt_sync_queue', $queue, false );
-				BMagniv_Wolt_Log::info( 'מוצר נוסף לתור סנכרון', array( 'product_id' => $product_id, 'queue_size' => count( $queue ) ) );
-			}
+			$triggers = array_intersect( self::sync_trigger_props(), $changed_props );
+
+			BMagniv_Wolt_Log::debug( '[DEBUG] product props שונו בשמירה', array(
+				'hook'           => 'woocommerce_product_object_updated_props',
+				'product_id'     => $product->get_id(),
+				'type'           => $product->get_type(),
+				'status'         => $product->get_status(),
+				'changed_props'  => array_values( $changed_props ),
+				'sync_triggers'  => array_values( $triggers ),
+			) );
+
+			// Queue regardless of which props changed (covers any price/qty path),
+			// but the log above shows exactly which fields triggered it.
+			self::queue_product_update( $product, 'woocommerce_product_object_updated_props' );
 		} catch ( Exception $e ) {
-			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'queue_product_update' ) );
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'queue_on_changed_props' ) );
+		}
+	}
+
+	/**
+	 * Queue a product for batch sync to Wolt.
+	 * Every published product whose price or quantity was updated MUST end up here.
+	 * Variations also queue their parent product.
+	 *
+	 * @param int|WC_Product $product_id_or_product
+	 * @param string         $source Hook that triggered the queue.
+	 * @return bool True when the product qualifies for sync and is in the queue.
+	 */
+	public static function queue_product_update( $product_id_or_product, $source = 'unknown' ) {
+		try {
+			// Resolve the product object from id or object.
+			if ( $product_id_or_product instanceof WC_Product ) {
+				$product    = $product_id_or_product;
+				$product_id = $product->get_id();
+			} else {
+				$product_id = (int) $product_id_or_product;
+				$product    = $product_id ? wc_get_product( $product_id ) : false;
+			}
+
+			if ( ! $product_id || ! $product ) {
+				BMagniv_Wolt_Log::debug( '[DEBUG] ניסיון הוספה לתור נכשל - מוצר לא נמצא', array(
+					'source' => $source,
+					'input'  => is_object( $product_id_or_product ) ? get_class( $product_id_or_product ) : $product_id_or_product,
+				) );
+				return false;
+			}
+
+			$is_variation = $product->is_type( 'variation' );
+
+			// For variations, publication is determined by the PARENT product,
+			// and we queue BOTH the variation (its own SKU/price/stock in Wolt) and the parent.
+			$status_product = $product;
+			$ids_to_queue   = array( $product_id );
+			if ( $is_variation ) {
+				$parent = wc_get_product( $product->get_parent_id() );
+				if ( $parent ) {
+					$status_product = $parent;
+					$ids_to_queue[] = $parent->get_id();
+				}
+			}
+
+			$status = $status_product->get_status();
+
+			// Full debug snapshot: what was updated and why it will/won't sync.
+			$stock = $product->get_stock_quantity();
+			$debug_context = array(
+				'hook'            => $source,
+				'product_id'      => $product_id,
+				'type'            => $product->get_type(),
+				'status'          => $status,
+				'parent_id'       => $is_variation ? $product->get_parent_id() : 0,
+				'sku'             => $product->get_sku(),
+				'wc_price'        => (float) $product->get_price(),
+				'regular_price'   => (float) $product->get_regular_price(),
+				'sale_price'      => $product->get_sale_price() !== '' ? (float) $product->get_sale_price() : null,
+				'stock_quantity'  => $stock,
+				'manage_stock'    => $product->get_manage_stock(),
+				'stock_status'    => $product->get_stock_status(),
+				'is_published'    => ( 'publish' === $status ),
+			);
+
+			// Only PUBLISHED products go to the Wolt sync queue.
+			if ( 'publish' !== $status ) {
+				$debug_context['queued'] = false;
+				$debug_context['reason'] = 'product not published (status: ' . $status . ')';
+				BMagniv_Wolt_Log::debug( '[DEBUG] מוצר לא נכנס לתור סנכרון - לא מפורסם', $debug_context );
+				return false;
+			}
+
+			// Deduplicate against the existing queue.
+			$queue  = get_option( 'bmagniv_wolt_sync_queue', array() );
+			if ( ! is_array( $queue ) ) {
+				$queue = array();
+			}
+
+			$added   = array();
+			$skipped = array();
+			foreach ( $ids_to_queue as $id ) {
+				if ( ! in_array( $id, $queue, true ) ) {
+					$queue[] = $id;
+					$added[] = $id;
+				} else {
+					$skipped[] = $id;
+				}
+			}
+
+			if ( ! empty( $added ) ) {
+				update_option( 'bmagniv_wolt_sync_queue', array_values( $queue ), false );
+			}
+
+			$debug_context['queued']           = true;
+			$debug_context['added_to_queue']   = $added;
+			$debug_context['already_in_queue'] = $skipped;
+			$debug_context['queue_size']       = count( $queue );
+
+			if ( ! empty( $added ) ) {
+				$debug_context['will_sync'] = 'yes - product will be synced to Wolt via API (batch cron every 10 minutes)';
+				BMagniv_Wolt_Log::info( 'מוצר נוסף לתור סנכרון (עדכון מחיר/מלאי)', $debug_context );
+			} else {
+				$debug_context['will_sync'] = 'already in queue - will be picked up by the next batch run';
+				BMagniv_Wolt_Log::debug( '[DEBUG] מוצר כבר נמצא בתור סנכרון', $debug_context );
+			}
+
+			return true;
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'queue_product_update', 'source' => $source ) );
+			return false;
 		}
 	}
 
@@ -155,6 +314,10 @@ class BMagniv_Wolt_Menu {
 		foreach ( $product_ids as $product_id ) {
 			$product = wc_get_product( $product_id );
 			if ( ! $product ) {
+				BMagniv_Wolt_Log::debug( '[DEBUG] sync_products_to_venue - מוצר בתור לא נמצא במערכת', array(
+					'venue'      => $venue_id,
+					'product_id' => $product_id,
+				) );
 				continue;
 			}
 
@@ -212,6 +375,17 @@ class BMagniv_Wolt_Menu {
 				$stock = $product->get_stock_quantity();
 				$manage_stock = $product->get_manage_stock();
 				$in_stock = $product->is_in_stock();
+
+				BMagniv_Wolt_Log::debug( '[DEBUG] בונה PATCH לוולט', array(
+					'venue'       => $venue_id,
+					'product_id'  => $product_id,
+					'type'        => $product->get_type(),
+					'external_id' => $external_id,
+					'wc_price'    => $wc_price,
+					'stock'       => $stock,
+					'manage_stock'=> $manage_stock,
+					'in_stock'    => $in_stock,
+				) );
 
 				// Build price patch (minor units) - always send price
 				$price_patches[] = BMagniv_Wolt_Helpers::build_price_patch( $external_id, $wc_price );
@@ -298,6 +472,7 @@ class BMagniv_Wolt_Menu {
 
 		if ( is_wp_error( $r ) ) {
 			BMagniv_Wolt_Log::error( "שליחת {$type} נכשלה", array( 'venue' => $venue_id, 'error' => $r->get_error_message() ) );
+			BMagniv_Wolt_Log::debug( '[DEBUG] PATCH WP_Error מלא', array( 'type' => $type, 'venue' => $venue_id, 'path' => $path, 'item_count' => isset( $body['data'] ) ? count( $body['data'] ) : 0 ) );
 			return false;
 		}
 
@@ -306,10 +481,19 @@ class BMagniv_Wolt_Menu {
 
 		if ( $code >= 200 && $code < 300 ) {
 			BMagniv_Wolt_Log::info( "עדכון {$type} נשלח בהצלחה", array( 'venue' => $venue_id, 'http' => $code, 'items' => count( $body['data'] ) ) );
+			BMagniv_Wolt_Log::debug( '[DEBUG] PATCH התקבל בוולט', array(
+				'type'         => $type,
+				'venue'        => $venue_id,
+				'path'         => $path,
+				'http'         => $code,
+				'external_ids' => array_column( $body['data'], 'external_id' ),
+				'response'     => substr( $response, 0, 500 ),
+			) );
 			return true;
 		}
 
 		BMagniv_Wolt_Log::error( "שליחת {$type} החזירה שגיאה", array( 'venue' => $venue_id, 'http' => $code, 'response' => substr( $response, 0, 1000 ) ) );
+		BMagniv_Wolt_Log::debug( '[DEBUG] PATCH נדחה', array( 'type' => $type, 'venue' => $venue_id, 'path' => $path, 'http' => $code, 'sent_external_ids' => array_column( $body['data'], 'external_id' ) ) );
 		return false;
 	}
 

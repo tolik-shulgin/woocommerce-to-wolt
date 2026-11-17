@@ -181,6 +181,15 @@ class BMagniv_Wolt_Config {
 		return (bool) get_option( 'bmagniv_wolt_log_to_file', false );
 	}
 
+	/** Verbose debug logging for the product price/qty sync pipeline. Default ON. */
+	public static function debug_enabled() {
+		$val = get_option( 'bmagniv_wolt_debug', null );
+		if ( null === $val || '' === $val ) {
+			return true;
+		}
+		return (bool) $val;
+	}
+
 	/**
 	 * Get log file path - uses a protected directory outside web root when possible.
 	 * Falls back to wp-content with .htaccess protection.
