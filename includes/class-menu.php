@@ -455,7 +455,6 @@ class BMagniv_Wolt_Menu {
 				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'price' );
 				$steps['price'][] = array(
 					'http'         => $result['http'],
-					'full_response' => (string) $result['response'],
 					'external_ids' => array_column( $batch, 'external_id' ),
 				);
 				if ( $result['ok'] ) {
@@ -471,7 +470,6 @@ class BMagniv_Wolt_Menu {
 				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $batch ), 'inventory' );
 				$steps['inventory'][] = array(
 					'http'         => $result['http'],
-					'full_response' => (string) $result['response'],
 					'external_ids' => array_column( $batch, 'external_id' ),
 				);
 				if ( $result['ok'] ) {
@@ -676,8 +674,11 @@ class BMagniv_Wolt_Menu {
 				return $result;
 			}
 
+			$request_url = BMagniv_Wolt_Config::host( 'api' ) . $path;
+			$request_body = wp_json_encode( $body );
+
 			$r = wp_remote_post(
-				BMagniv_Wolt_Config::host( 'api' ) . $path,
+				$request_url,
 				array(
 					'method'  => 'PATCH',
 					'timeout' => 30,
@@ -686,13 +687,32 @@ class BMagniv_Wolt_Menu {
 						'Content-Type'  => 'application/json',
 						'Accept'        => 'application/json',
 					),
-					'body'    => wp_json_encode( $body ),
+					'body'    => $request_body,
 				)
 			);
 
+			// Full request + response in ONE log line - meant to be shared with
+			// the Wolt development team. The Authorization token is masked;
+			// everything else (full URL + full payload) is included.
+			$api_log = array(
+				'request'  => array(
+					'method'  => 'PATCH',
+					'url'     => $request_url,
+					'headers' => array(
+						'Content-Type'  => 'application/json',
+						'Accept'        => 'application/json',
+						'Authorization' => 'Bearer ***masked***',
+					),
+					'body'    => $body,
+				),
+				'venue'    => $venue_id,
+				'wolt_env' => BMagniv_Wolt_Config::env(),
+			);
+
 			if ( is_wp_error( $r ) ) {
-				BMagniv_Wolt_Log::error( "שליחת {$type} נכשלה", array( 'venue' => $venue_id, 'error' => $r->get_error_message() ) );
 				$result['response'] = 'WP_Error: ' . $r->get_error_message();
+				$api_log['response'] = array( 'error' => $result['response'] );
+				BMagniv_Wolt_Log::error( "Wolt API PATCH {$type} - שגיאת רשת", $api_log );
 				return $result;
 			}
 
@@ -700,23 +720,18 @@ class BMagniv_Wolt_Menu {
 			$response = (string) wp_remote_retrieve_body( $r );
 			$result['http'] = $code;
 			$result['response'] = $response;
+			$result['ok'] = ( $code >= 200 && $code < 300 );
 
-			if ( $code >= 200 && $code < 300 ) {
-				BMagniv_Wolt_Log::info( "עדכון {$type} נשלח בהצלחה", array(
-					'venue'         => $venue_id,
-					'http'          => $code,
-					'items'         => count( $body['data'] ),
-					'external_ids'  => array_column( $body['data'], 'external_id' ),
-					'full_response' => $response,
-				) );
-				$result['ok'] = true;
+			$api_log['response'] = array(
+				'http'   => $code,
+				'reason' => wp_remote_retrieve_response_message( $r ),
+				'body'   => $response, // FULL response body
+			);
+
+			if ( $result['ok'] ) {
+				BMagniv_Wolt_Log::info( "Wolt API PATCH {$type} - HTTP {$code}", $api_log );
 			} else {
-				BMagniv_Wolt_Log::error( "שליחת {$type} החזירה שגיאה", array(
-					'venue'         => $venue_id,
-					'http'          => $code,
-					'external_ids'  => array_column( $body['data'], 'external_id' ),
-					'full_response' => $response,
-				) );
+				BMagniv_Wolt_Log::error( "Wolt API PATCH {$type} - HTTP {$code}", $api_log );
 			}
 		} catch ( Exception $e ) {
 			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'send_patch', 'type' => $type, 'venue' => $venue_id ) );
@@ -764,8 +779,9 @@ class BMagniv_Wolt_Menu {
 		}
 
 		// Step 1: request a menu snapshot.
+		$menu_url = BMagniv_Wolt_Config::host( 'api' ) . '/v2/venues/' . rawurlencode( $venue_id ) . '/menu';
 		$r = wp_remote_get(
-			BMagniv_Wolt_Config::host( 'api' ) . '/v2/venues/' . rawurlencode( $venue_id ) . '/menu',
+			$menu_url,
 			array(
 				'timeout' => 30,
 				'headers' => array(
@@ -776,27 +792,32 @@ class BMagniv_Wolt_Menu {
 		);
 
 		if ( is_wp_error( $r ) ) {
+			BMagniv_Wolt_Log::error( 'Wolt API GET menu - שגיאת רשת', array(
+				'request'  => array( 'method' => 'GET', 'url' => $menu_url ),
+				'response' => array( 'error' => $r->get_error_message() ),
+				'venue'    => $venue_id,
+				'wolt_env' => BMagniv_Wolt_Config::env(),
+			) );
 			return array( 'ok' => false, 'message' => 'שגיאת רשת: ' . $r->get_error_message(), 'items' => null );
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $r );
-		$body = json_decode( wp_remote_retrieve_body( $r ), true );
+		$raw_body = (string) wp_remote_retrieve_body( $r );
+		$body = json_decode( $raw_body, true );
 		$resource_url = isset( $body['resource_url'] ) ? $body['resource_url'] : '';
 
-		if ( ! ( $code >= 200 && $code < 300 ) || ! $resource_url ) {
-			BMagniv_Wolt_Log::debug( '[DEBUG] GET menu נדחה', array(
-				'venue' => $venue_id,
-				'http'  => $code,
-				'body'  => substr( (string) wp_remote_retrieve_body( $r ), 0, 500 ),
-			) );
-			return array( 'ok' => false, 'message' => 'HTTP ' . $code . ': ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ), 'items' => null );
-		}
-
-		BMagniv_Wolt_Log::debug( '[DEBUG] GET menu התקבל, ממתין לסנפשוט', array(
-			'venue'        => $venue_id,
-			'request_id'   => isset( $body['request_id'] ) ? $body['request_id'] : '',
-			'resource_url' => substr( $resource_url, 0, 120 ) . '...',
+		// Full request + response in ONE log line (full URL + full body,
+		// including the presigned resource_url) - for the Wolt development team.
+		BMagniv_Wolt_Log::info( "Wolt API GET menu - HTTP {$code}", array(
+			'request'  => array( 'method' => 'GET', 'url' => $menu_url ),
+			'response' => array( 'http' => $code, 'body' => $raw_body ),
+			'venue'    => $venue_id,
+			'wolt_env' => BMagniv_Wolt_Config::env(),
 		) );
+
+		if ( ! ( $code >= 200 && $code < 300 ) || ! $resource_url ) {
+			return array( 'ok' => false, 'message' => 'HTTP ' . $code . ': ' . substr( $raw_body, 0, 300 ), 'items' => null );
+		}
 
 		// Step 2: poll the resource_url until READY (max 8 attempts, 2s apart).
 		// IMPORTANT: do NOT send an Authorization header here - the S3 URL is
@@ -821,13 +842,23 @@ class BMagniv_Wolt_Menu {
 			$poll_body = json_decode( $poll_raw, true );
 			$status    = ( is_array( $poll_body ) && isset( $poll_body['status'] ) ) ? $poll_body['status'] : '';
 
-			BMagniv_Wolt_Log::debug( '[DEBUG] poll menu snapshot', array(
-				'venue'   => $venue_id,
-				'attempt' => $i + 1,
-				'http'    => $poll_code,
-				'status'  => $status,
-				'body'    => ( '' === $status || 'PENDING' === $status ) ? substr( $poll_raw, 0, 300 ) : '',
-			) );
+			// Full request + response for the poll (full presigned URL included).
+			// A READY body is the entire menu - capped to keep the log usable;
+			// the full catalog is available via `wp bmagniv-wolt items`.
+			$poll_log = array(
+				'request'  => array( 'method' => 'GET', 'url' => $resource_url ),
+				'response' => array(
+					'http'   => $poll_code,
+					'status' => $status,
+					'body'   => ( 'READY' === $status && strlen( $poll_raw ) > 3000 )
+						? substr( $poll_raw, 0, 3000 ) . ' … [truncated in log, full body is ' . strlen( $poll_raw ) . ' bytes]'
+						: $poll_raw,
+				),
+				'venue'    => $venue_id,
+				'attempt'  => $i + 1,
+			);
+
+			BMagniv_Wolt_Log::debug( '[DEBUG] poll menu snapshot - HTTP ' . $poll_code, $poll_log );
 
 			if ( $poll_code < 200 || $poll_code >= 300 ) {
 				return array( 'ok' => false, 'message' => 'קריאת סנפשוט התפריט נכשלה (HTTP ' . $poll_code . '): ' . substr( $poll_raw, 0, 300 ), 'items' => null );

@@ -1,5 +1,15 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.1 (2026-11-17)
+
+### Full Request + Response Logging for Every Wolt API Call (class-menu.php)
+
+- **PATCH** (`send_patch`): every call now logs one clean line `Wolt API PATCH {price|inventory} - HTTP {code}` containing the FULL request (method, full URL, headers with the Authorization token masked as `Bearer ***masked***`, full JSON payload) and the FULL response (HTTP code, reason phrase, complete response body) - including network errors (`WP_Error`) and error statuses. Nothing is truncated.
+- **GET menu snapshot** (`get_menu_snapshot_raw`): logs `Wolt API GET menu - HTTP {code}` with the full URL and the full response body, including the presigned `resource_url` Wolt returns for the snapshot download.
+- **Snapshot poll** (`poll`): logs `[DEBUG] poll menu snapshot - HTTP {code}` with the full presigned URL and the full response body; a READY snapshot body (the entire menu, typically hundreds of KB) is capped at 3000 chars in the log with a byte-size note, since the full catalog is available via `wp bmagniv-wolt items`.
+- **Summary dedup**: the final sync-path summary ('סיכום סנכרון לוולט - נתיב מלא') no longer duplicates response bodies - it references the per-step HTTP codes, while the per-call lines above hold the full request/response data.
+- Purpose: the log file can be shared as-is with the Wolt development team for debugging, with no secrets exposed.
+
 ## Version 0.6.0 (2026-11-17)
 
 ### New Feature - External ID Validation Against Wolt's Menu (class-menu.php)
