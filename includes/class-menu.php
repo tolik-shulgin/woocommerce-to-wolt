@@ -306,7 +306,8 @@ class BMagniv_Wolt_Menu {
 		// Build detailed log of what we're about to sync
 		$sync_details = array(
 			'venue'         => $venue_id,
-			'production'    => $is_production,
+			'sync_mode'     => $is_production ? 'production (actually sends PATCH to Wolt)' : 'dry-run (does NOT send)',
+			'wolt_env'      => BMagniv_Wolt_Config::env(),
 			'product_count' => count( $product_ids ),
 			'items'         => array(),
 		);
@@ -352,7 +353,7 @@ class BMagniv_Wolt_Menu {
 			return array();
 		}
 
-		BMagniv_Wolt_Log::info( 'שולח עדכונים לוולט (Production)', $sync_details );
+		BMagniv_Wolt_Log::info( 'שולח עדכונים לוולט (מצב סנכרון ייצור דלוק - שליחה אמיתית)', $sync_details );
 
 		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
 		if ( ! $token ) {
@@ -511,25 +512,20 @@ class BMagniv_Wolt_Menu {
 	}
 
 	/**
-	 * Fetch the current state of a single item from Wolt's live menu.
+	 * Fetch the current menu snapshot from Wolt.
 	 *
-	 * Wolt's PATCH /venues/{id}/items returns 202 (accepted, processed asynchronously)
-	 * with no body - so to verify a price/qty update actually landed, we use
-	 * GET /v2/venues/{id}/menu which returns a `resource_url` that we poll until
-	 * status is READY, then look up the item by external_id/SKU.
+	 * GET /v2/venues/{id}/menu returns a `resource_url` that must be polled until
+	 * status is READY, then the menu document (with all items) is available.
 	 *
 	 * @param string $venue_id
-	 * @param string $external_id Item external_id or SKU (e.g. the product SKU).
-	 * @return array{ok: bool, message: string}
+	 * @return array{ok: bool, message: string, items: array|null}
 	 */
-	public static function fetch_venue_item( $venue_id, $external_id ) {
+	public static function get_menu_snapshot( $venue_id ) {
 		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
 		if ( ! $token ) {
-			BMagniv_Wolt_Log::error( 'בדיקת מחיר בוולט - אין טוקן פעיל', array( 'venue' => $venue_id ) );
-			return array( 'ok' => false, 'message' => 'אין טוקן פעיל לחנות' );
+			BMagniv_Wolt_Log::error( 'קריאת תפריט וולט - אין טוקן פעיל', array( 'venue' => $venue_id ) );
+			return array( 'ok' => false, 'message' => 'אין טוקן פעיל לחנות', 'items' => null );
 		}
-
-		$external_id = (string) $external_id;
 
 		// Step 1: request a menu snapshot.
 		$r = wp_remote_get(
@@ -544,7 +540,7 @@ class BMagniv_Wolt_Menu {
 		);
 
 		if ( is_wp_error( $r ) ) {
-			return array( 'ok' => false, 'message' => 'שגיאת רשת: ' . $r->get_error_message() );
+			return array( 'ok' => false, 'message' => 'שגיאת רשת: ' . $r->get_error_message(), 'items' => null );
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $r );
@@ -557,7 +553,7 @@ class BMagniv_Wolt_Menu {
 				'http'  => $code,
 				'body'  => substr( (string) wp_remote_retrieve_body( $r ), 0, 500 ),
 			) );
-			return array( 'ok' => false, 'message' => 'HTTP ' . $code . ': ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ) );
+			return array( 'ok' => false, 'message' => 'HTTP ' . $code . ': ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ), 'items' => null );
 		}
 
 		BMagniv_Wolt_Log::debug( '[DEBUG] GET menu התקבל, ממתין לסנפשוט', array(
@@ -581,7 +577,7 @@ class BMagniv_Wolt_Menu {
 			) );
 
 			if ( is_wp_error( $poll ) ) {
-				return array( 'ok' => false, 'message' => 'שגיאת רשת בבדיקת סנפשוט: ' . $poll->get_error_message() );
+				return array( 'ok' => false, 'message' => 'שגיאת רשת בבדיקת סנפשוט: ' . $poll->get_error_message(), 'items' => null );
 			}
 
 			$poll_code = (int) wp_remote_retrieve_response_code( $poll );
@@ -598,58 +594,99 @@ class BMagniv_Wolt_Menu {
 			) );
 
 			if ( $poll_code < 200 || $poll_code >= 300 ) {
-				return array( 'ok' => false, 'message' => 'קריאת סנפשוט התפריט נכשלה (HTTP ' . $poll_code . '): ' . substr( $poll_raw, 0, 300 ) );
+				return array( 'ok' => false, 'message' => 'קריאת סנפשוט התפריט נכשלה (HTTP ' . $poll_code . '): ' . substr( $poll_raw, 0, 300 ), 'items' => null );
 			}
 
 			if ( 'ERROR' === $status ) {
-				return array( 'ok' => false, 'message' => 'וולט החזיר שגיאה בבקשת התפריט: ' . ( is_array( $poll_body ) && isset( $poll_body['error'] ) ? $poll_body['error'] : 'unknown' ) );
+				return array( 'ok' => false, 'message' => 'וולט החזיר שגיאה בבקשת התפריט: ' . ( is_array( $poll_body ) && isset( $poll_body['error'] ) ? $poll_body['error'] : 'unknown' ), 'items' => null );
 			}
 
-			if ( 'READY' !== $status || empty( $poll_body['menu'] ) || empty( $poll_body['menu']['items'] ) ) {
-				continue;
+			if ( 'READY' === $status && ! empty( $poll_body['menu']['items'] ) ) {
+				return array( 'ok' => true, 'message' => 'READY', 'items' => $poll_body['menu']['items'] );
 			}
+		}
 
-			// Step 3: find our item by external_id or SKU.
-			foreach ( $poll_body['menu']['items'] as $item ) {
-				$item_external = isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '';
-				$item_sku      = isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '';
+		return array( 'ok' => false, 'message' => 'פג זמן ההמתנה לתפריט וולט (status PENDING) - נסה שוב בעוד רגע. בדוק את הלוג לפרטי התשובה המלאים.', 'items' => null );
+	}
 
-				if ( $item_external === $external_id || ( '' !== $item_sku && $item_sku === $external_id ) ) {
-					$price_minor = isset( $item['price'] ) ? (int) $item['price'] : null;
+	/**
+	 * Fetch the current state of a single item from Wolt's live menu.
+	 *
+	 * Wolt's PATCH /venues/{id}/items returns 202 (accepted, processed asynchronously)
+	 * with no body - and it only UPDATES items that already exist on Wolt's menu
+	 * (matched by external_id/sku/gtin). So if the item is not on Wolt's menu,
+	 * the 202-accepted PATCH silently does nothing. This method verifies the item
+	 * exists and reports its live state.
+	 *
+	 * @param string $venue_id
+	 * @param string $external_id Item external_id or SKU (e.g. the product SKU).
+	 * @return array{ok: bool, message: string}
+	 */
+	public static function fetch_venue_item( $venue_id, $external_id ) {
+		$external_id = (string) $external_id;
 
-					$result = array(
-						'external_id'    => $item_external,
-						'sku'            => $item_sku,
-						'name'           => isset( $item['product']['name'][0]['value'] ) ? $item['product']['name'][0]['value'] : '',
-						'price_minor'    => $price_minor,
-						'price_major'    => null !== $price_minor ? round( $price_minor / 100, 2 ) : null,
-						'enabled'        => isset( $item['enabled']['enabled'] ) ? (bool) $item['enabled']['enabled'] : null,
-						'inventory_mode' => isset( $item['inventory_mode'] ) ? $item['inventory_mode'] : '',
-					);
+		$snap = self::get_menu_snapshot( $venue_id );
+		if ( ! $snap['ok'] ) {
+			return array( 'ok' => false, 'message' => $snap['message'] );
+		}
 
-					BMagniv_Wolt_Log::debug( '[DEBUG] מצב מוצר מול וולט', array( 'venue' => $venue_id, 'item' => $result ) );
+		// Step 3: find our item by external_id or SKU.
+		foreach ( $snap['items'] as $item ) {
+			$item_external = isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '';
+			$item_sku      = isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '';
 
-					return array(
-						'ok' => true,
-						'message' => sprintf(
-							'נמצא בוולט: %s | מחיר: %s (minor: %s) | enabled: %s | inventory_mode: %s',
-							$result['name'] ? $result['name'] : $external_id,
-							null !== $result['price_major'] ? $result['price_major'] : '?',
-							null !== $price_minor ? $price_minor : '?',
-							null === $result['enabled'] ? '?' : ( $result['enabled'] ? 'true' : 'false' ),
-							$result['inventory_mode'] ? $result['inventory_mode'] : '-'
-						),
-					);
-				}
+			if ( $item_external === $external_id || ( '' !== $item_sku && $item_sku === $external_id ) ) {
+				$price_minor = isset( $item['price'] ) ? (int) $item['price'] : null;
+
+				$result = array(
+					'external_id'    => $item_external,
+					'sku'            => $item_sku,
+					'name'           => isset( $item['product']['name'][0]['value'] ) ? $item['product']['name'][0]['value'] : '',
+					'price_minor'    => $price_minor,
+					'price_major'    => null !== $price_minor ? round( $price_minor / 100, 2 ) : null,
+					'enabled'        => isset( $item['enabled']['enabled'] ) ? (bool) $item['enabled']['enabled'] : null,
+					'inventory_mode' => isset( $item['inventory_mode'] ) ? $item['inventory_mode'] : '',
+				);
+
+				BMagniv_Wolt_Log::debug( '[DEBUG] מצב מוצר מול וולט', array( 'venue' => $venue_id, 'item' => $result ) );
+
+				return array(
+					'ok' => true,
+					'message' => sprintf(
+						'נמצא בוולט: %s | מחיר: %s (minor: %s) | enabled: %s | inventory_mode: %s',
+						$result['name'] ? $result['name'] : $external_id,
+						null !== $result['price_major'] ? $result['price_major'] : '?',
+						null !== $price_minor ? $price_minor : '?',
+						null === $result['enabled'] ? '?' : ( $result['enabled'] ? 'true' : 'false' ),
+						$result['inventory_mode'] ? $result['inventory_mode'] : '-'
+					),
+				);
 			}
+		}
 
-			return array(
-				'ok'      => false,
-				'message' => 'הפריט ' . $external_id . ' לא נמצא בתפריט וולט. ייתכן שהעדכון עדיין בעיבוד, או שהמזהה לא תואם לאף פריט בתפריט.',
+		// Not found: dump the identifiers of every item on Wolt's menu so the
+		// mapping (external_id/sku) can be compared and fixed.
+		$catalog = array();
+		foreach ( $snap['items'] as $item ) {
+			$catalog[] = array(
+				'external_id' => isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '',
+				'sku'         => isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '',
+				'name'        => isset( $item['product']['name'][0]['value'] ) ? $item['product']['name'][0]['value'] : '',
+				'price_minor' => isset( $item['price'] ) ? (int) $item['price'] : null,
 			);
 		}
 
-		return array( 'ok' => false, 'message' => 'פג זמן ההמתנה לתפריט וולט (status PENDING) - נסה שוב בעוד רגע. בדוק את הלוג לפרטי התשובה המלאים.' );
+		BMagniv_Wolt_Log::debug( '[DEBUG] הפריט לא נמצא בוולט - רשימת כל הפריטים בתפריט (מזהים + מחירים)', array(
+			'venue'        => $venue_id,
+			'searched_for' => $external_id,
+			'items_count'  => count( $catalog ),
+			'items'        => $catalog,
+		) );
+
+		return array(
+			'ok'      => false,
+			'message' => 'הפריט ' . $external_id . ' לא נמצא בתפריט וולט (' . count( $catalog ) . ' פריטים בתפריט). PATCH מוולט מעדכן רק פריטים שכבר קיימים בתפריט - יש לוודא שהפריט נוצר בוולט עם external_id/SKU זהה. ראה לוג דיבוג לרשימת המזהים בתפריט.',
+		);
 	}
 
 	/**

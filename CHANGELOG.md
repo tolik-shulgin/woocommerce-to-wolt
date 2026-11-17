@@ -38,6 +38,11 @@
 - **Fix (poll)**: The S3 presigned `resource_url` must be polled WITHOUT the `Authorization` header - S3 rejects requests carrying both a query signature and an Authorization header. Also polls up to 8 attempts and logs the raw poll response (HTTP + body snippet) when status is empty or PENDING.
 - **Fix (log table)**: The log table overflowed under the fixed admin sidebar. Now wrapped in a scroll container with fixed layout and word-breaking on the JSON context column; shows debug/warning level labels and 50 entries.
 
+### Clarification & Diagnostics (class-menu.php, class-cli.php)
+
+- **Log wording**: "שולח עדכונים לוולט (Production)" renamed to "שולח עדכונים לוולט (מצב סנכרון ייצור דלוק - שליחה אמיתית)". The sync_details context now includes `wolt_env` (development/production) and `sync_mode`, so the plugin's sync-mode toggle is no longer confused with the Wolt API environment.
+- **Item-not-found diagnostics**: when the price check can't find the SKU in Wolt's menu, the debug log now dumps every item on Wolt's menu (external_id, sku, name, price) so the external_id mapping can be compared and fixed. New CLI command `wp bmagniv-wolt items [--venue=<id>]` lists the same.
+
 ## Version 0.5.1 (2026-11-08)
 
 ### Security Fixes (Critical)

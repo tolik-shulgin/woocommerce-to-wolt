@@ -79,4 +79,38 @@ class BMagniv_Wolt_CLI {
 			WP_CLI::line( $v->wolt_venue_id . ': ' . ( $r['ok'] ? 'OK' : 'FAIL' ) . ' - ' . $r['message'] );
 		}
 	}
+
+	/**
+	 * List every item on Wolt's live menu (external_id, sku, price, name).
+	 * Useful to see which identifiers exist in Wolt so PATCHes can match.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--venue=<venue_id>]
+	 * : Specific venue. Defaults to the first connected venue.
+	 */
+	public function items( $args, $assoc ) {
+		$venue_id = isset( $assoc['venue'] ) ? (string) $assoc['venue'] : '';
+		if ( ! $venue_id ) {
+			$venues = BMagniv_Wolt_Store::venues( true );
+			if ( empty( $venues ) ) {
+				WP_CLI::error( 'No connected venues.' );
+			}
+			$venue_id = $venues[0]->wolt_venue_id;
+		}
+
+		$snap = BMagniv_Wolt_Menu::get_menu_snapshot( $venue_id );
+		if ( ! $snap['ok'] ) {
+			WP_CLI::error( $snap['message'] );
+		}
+
+		WP_CLI::line( 'Items in menu for venue ' . $venue_id . ': ' . count( $snap['items'] ) );
+		foreach ( $snap['items'] as $item ) {
+			$external = isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '';
+			$sku      = isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '';
+			$name     = isset( $item['product']['name'][0]['value'] ) ? $item['product']['name'][0]['value'] : '';
+			$price    = isset( $item['price'] ) ? (int) $item['price'] : 0;
+			WP_CLI::line( sprintf( 'external_id=%s | sku=%s | price=%s (major: %s) | %s', $external, $sku, $price, round( $price / 100, 2 ), $name ) );
+		}
+	}
 }
