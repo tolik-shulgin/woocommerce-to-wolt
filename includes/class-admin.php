@@ -654,21 +654,30 @@ class BMagniv_Wolt_Admin {
 		}
 
 		echo '<h2>יומן</h2>';
-		$log = BMagniv_Wolt_Log::recent( 30 );
+		$log = BMagniv_Wolt_Log::recent( 50 );
 		if ( ! $log ) {
 			echo '<p>ריק.</p>';
 		} else {
-			echo '<table class="widefat striped" style="max-width:900px"><tbody>';
+			// Scroll wrapper + fixed layout so long JSON contexts never push the
+			// table under the fixed admin sidebar.
+			echo '<div style="max-width:100%;overflow-x:auto">';
+			echo '<table class="widefat striped" style="width:100%;max-width:1200px;table-layout:fixed"><tbody>';
 			foreach ( $log as $l ) {
+				$level_label = 'error' === $l->level
+					? '<span style="color:#b32d2e">שגיאה</span>'
+					: ( 'warning' === $l->level
+						? '<span style="color:#996800">אזהרה</span>'
+						: ( 'debug' === $l->level ? '<span style="color:#2271b1">דיבוג</span>' : 'מידע' ) );
 				printf(
-					'<tr><td style="white-space:nowrap">%s</td><td>%s</td><td>%s</td><td dir="ltr" style="text-align:left;font-size:11px">%s</td></tr>',
+					'<tr><td style="white-space:nowrap;width:130px">%s</td><td style="width:70px">%s</td><td style="word-break:break-word">%s</td><td dir="ltr" style="text-align:left;font-size:11px;word-break:break-all;white-space:normal;max-height:140px;overflow-y:auto;width:50%%">%s</td></tr>',
 					esc_html( self::local_time( $l->created_at ) ),
-					'error' === $l->level ? '<span style="color:#b32d2e">שגיאה</span>' : 'מידע',
+					$level_label,
 					esc_html( $l->message ),
 					esc_html( (string) $l->context )
 				);
 			}
 			echo '</tbody></table>';
+			echo '</div>';
 		}
 		echo '</div>';
 	}

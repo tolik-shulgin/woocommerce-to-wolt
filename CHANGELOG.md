@@ -35,6 +35,8 @@
 - **Fix**: New `BMagniv_Wolt_Menu::fetch_venue_item()` uses `GET /v2/venues/{id}/menu`, polls the returned `resource_url` until status `READY`, then looks up the item by external_id/SKU and reports its live `price` (minor + major units), `enabled` and `inventory_mode`.
 - **Admin**: New test "בדיקת מחיר מוצר בוולט (לפי SKU/מזהה)" in the manual tests form (requires venue + item external_id).
 - **CLI**: `wp bmagniv-wolt item <sku>` - e.g. `wp bmagniv-wolt item 1228322863052`.
+- **Fix (poll)**: The S3 presigned `resource_url` must be polled WITHOUT the `Authorization` header - S3 rejects requests carrying both a query signature and an Authorization header. Also polls up to 8 attempts and logs the raw poll response (HTTP + body snippet) when status is empty or PENDING.
+- **Fix (log table)**: The log table overflowed under the fixed admin sidebar. Now wrapped in a scroll container with fixed layout and word-breaking on the JSON context column; shows debug/warning level labels and 50 entries.
 
 ## Version 0.5.1 (2026-11-08)
 

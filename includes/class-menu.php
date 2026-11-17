@@ -563,18 +563,20 @@ class BMagniv_Wolt_Menu {
 		BMagniv_Wolt_Log::debug( '[DEBUG] GET menu התקבל, ממתין לסנפשוט', array(
 			'venue'        => $venue_id,
 			'request_id'   => isset( $body['request_id'] ) ? $body['request_id'] : '',
-			'resource_url' => $resource_url,
+			'resource_url' => substr( $resource_url, 0, 120 ) . '...',
 		) );
 
-		// Step 2: poll the resource_url until READY (max 5 attempts, 2s apart).
-		for ( $i = 0; $i < 5; $i++ ) {
+		// Step 2: poll the resource_url until READY (max 8 attempts, 2s apart).
+		// IMPORTANT: do NOT send an Authorization header here - the S3 URL is
+		// already pre-signed, and S3 rejects requests that carry BOTH a query
+		// signature and an Authorization header ("Only one auth mechanism allowed").
+		for ( $i = 0; $i < 8; $i++ ) {
 			sleep( 2 );
 
 			$poll = wp_remote_get( $resource_url, array(
 				'timeout' => 30,
 				'headers' => array(
-					'Authorization' => 'Bearer ' . $token,
-					'Accept'        => 'application/json',
+					'Accept' => 'application/json',
 				),
 			) );
 
@@ -582,17 +584,25 @@ class BMagniv_Wolt_Menu {
 				return array( 'ok' => false, 'message' => 'שגיאת רשת בבדיקת סנפשוט: ' . $poll->get_error_message() );
 			}
 
-			$poll_body = json_decode( wp_remote_retrieve_body( $poll ), true );
-			$status = isset( $poll_body['status'] ) ? $poll_body['status'] : '';
+			$poll_code = (int) wp_remote_retrieve_response_code( $poll );
+			$poll_raw  = wp_remote_retrieve_body( $poll );
+			$poll_body = json_decode( $poll_raw, true );
+			$status    = ( is_array( $poll_body ) && isset( $poll_body['status'] ) ) ? $poll_body['status'] : '';
 
 			BMagniv_Wolt_Log::debug( '[DEBUG] poll menu snapshot', array(
 				'venue'   => $venue_id,
 				'attempt' => $i + 1,
+				'http'    => $poll_code,
 				'status'  => $status,
+				'body'    => ( '' === $status || 'PENDING' === $status ) ? substr( $poll_raw, 0, 300 ) : '',
 			) );
 
+			if ( $poll_code < 200 || $poll_code >= 300 ) {
+				return array( 'ok' => false, 'message' => 'קריאת סנפשוט התפריט נכשלה (HTTP ' . $poll_code . '): ' . substr( $poll_raw, 0, 300 ) );
+			}
+
 			if ( 'ERROR' === $status ) {
-				return array( 'ok' => false, 'message' => 'וולט החזיר שגיאה בבקשת התפריט: ' . ( isset( $poll_body['error'] ) ? $poll_body['error'] : 'unknown' ) );
+				return array( 'ok' => false, 'message' => 'וולט החזיר שגיאה בבקשת התפריט: ' . ( is_array( $poll_body ) && isset( $poll_body['error'] ) ? $poll_body['error'] : 'unknown' ) );
 			}
 
 			if ( 'READY' !== $status || empty( $poll_body['menu'] ) || empty( $poll_body['menu']['items'] ) ) {
@@ -639,7 +649,7 @@ class BMagniv_Wolt_Menu {
 			);
 		}
 
-		return array( 'ok' => false, 'message' => 'פג זמן ההמתנה לתפריט וולט (status PENDING) - נסה שוב בעוד רגע' );
+		return array( 'ok' => false, 'message' => 'פג זמן ההמתנה לתפריט וולט (status PENDING) - נסה שוב בעוד רגע. בדוק את הלוג לפרטי התשובה המלאים.' );
 	}
 
 	/**
