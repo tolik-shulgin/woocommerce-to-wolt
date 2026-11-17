@@ -203,8 +203,14 @@ class BMagniv_Wolt_Menu {
 				$debug_context['will_sync'] = 'yes - product will be synced to Wolt via API (batch cron every 10 minutes)';
 				BMagniv_Wolt_Log::info( 'מוצר נוסף לתור סנכרון (עדכון מחיר/מלאי)', $debug_context );
 			} else {
-				$debug_context['will_sync'] = 'already in queue - will be picked up by the next batch run';
-				BMagniv_Wolt_Log::debug( '[DEBUG] מוצר כבר נמצא בתור סנכרון', $debug_context );
+				// Log each product's "already in queue" state ONCE per request -
+				// multiple hooks fire for the same save and would duplicate this line.
+				static $already_logged = array();
+				if ( ! in_array( $product_id, $already_logged, true ) ) {
+					$already_logged[] = $product_id;
+					$debug_context['will_sync'] = 'already in queue - will be picked up by the next batch run';
+					BMagniv_Wolt_Log::debug( '[DEBUG] מוצר כבר נמצא בתור סנכרון', $debug_context );
+				}
 			}
 
 			return true;
@@ -226,28 +232,13 @@ class BMagniv_Wolt_Menu {
 				return;
 			}
 
-			// Log detailed info about what's in the queue
-			$queue_details = array();
-			foreach ( $queue as $product_id ) {
-				$product = wc_get_product( $product_id );
-				if ( $product ) {
-					$queue_details[] = array(
-						'id'          => $product_id,
-						'name'        => $product->get_name(),
-						'type'        => $product->get_type(),
-						'sku'         => $product->get_sku(),
-						'price'       => (float) $product->get_price(),
-						'stock'       => $product->get_stock_quantity(),
-						'in_stock'    => $product->is_in_stock(),
-						'variations'  => $product->is_type( 'variable' ) ? count( $product->get_available_variations() ) : 0,
-					);
-				}
-			}
-
+			// Light start log - the full item data is logged once in the
+			// sync summary ('סיכום סנכרון לוולט - נתיב מלא') to keep the log clean.
 			BMagniv_Wolt_Log::info( 'מתחיל עיבוד תור סנכרון', array(
-				'count'         => count( $queue ),
-				'products'      => $queue_details,
-				'production'    => self::is_production(),
+				'count'       => count( $queue ),
+				'product_ids' => $queue,
+				'sync_mode'   => self::is_production() ? 'production (actually sends PATCH to Wolt)' : 'dry-run (does NOT send)',
+				'wolt_env'    => BMagniv_Wolt_Config::env(),
 			) );
 
 			$venues = BMagniv_Wolt_Store::venues( true );
@@ -348,8 +339,35 @@ class BMagniv_Wolt_Menu {
 			);
 		}
 
+		// Validate identifiers against Wolt's live menu for every product:
+		// 1) match by WC product SKU; 2) if not found, match by WC product ID;
+		// 3) compare the item title to confirm it is the same item.
+		// Unresolved products are NOT sent (Wolt PATCH silently ignores external_ids
+		// that don't match any item on the menu).
+		$id_map = self::resolve_external_ids( $venue_id, $product_ids );
+
+		$resolved_items = array();
+		foreach ( $sync_details['items'] as $k => $detail ) {
+			$pid = $detail['product_id'];
+			$resolution = isset( $id_map[ $pid ] ) ? $id_map[ $pid ] : null;
+			$detail['wolt_external_id'] = $resolution ? $resolution['external_id'] : null;
+			$detail['match_by']         = $resolution ? $resolution['match_by'] : 'NOT_FOUND';
+			$detail['title_match']      = $resolution ? $resolution['title_match'] : null;
+			$sync_details['items'][ $k ] = $detail;
+			if ( $resolution ) {
+				$resolved_items[ $pid ] = $resolution['external_id'];
+			}
+		}
+		$sync_details['resolved_count']          = count( $resolved_items );
+		$sync_details['unresolved_product_ids']  = array_values( array_diff( $product_ids, array_keys( $resolved_items ) ) );
+
 		if ( ! $is_production ) {
 			BMagniv_Wolt_Log::info( '[DRY RUN] מצב בדיקה - מה היה נשלח לוולט', $sync_details );
+			return array();
+		}
+
+		if ( empty( $resolved_items ) ) {
+			BMagniv_Wolt_Log::warning( 'אף מוצר בתור לא זוהה בתפריט וולט - לא נשלח כלום', $sync_details );
 			return array();
 		}
 
@@ -363,44 +381,69 @@ class BMagniv_Wolt_Menu {
 
 		$price_patches = array();
 		$inventory_patches = array();
+		$item_summaries = array(); // full sync path per item, for the final summary log
 
-		foreach ( $product_ids as $product_id ) {
+		foreach ( $sync_details['items'] as $detail ) {
 			try {
-				$product = wc_get_product( $product_id );
-				if ( ! $product ) {
-					continue;
+				$pid = $detail['product_id'];
+				if ( ! isset( $resolved_items[ $pid ] ) ) {
+					continue; // unresolved - Wolt would silently ignore it
 				}
 
-				$external_id = BMagniv_Wolt_Helpers::get_product_external_id( $product );
-				$wc_price = (float) $product->get_price();
-				$stock = $product->get_stock_quantity();
-				$manage_stock = $product->get_manage_stock();
-				$in_stock = $product->is_in_stock();
-
-				BMagniv_Wolt_Log::debug( '[DEBUG] בונה PATCH לוולט', array(
-					'venue'       => $venue_id,
-					'product_id'  => $product_id,
-					'type'        => $product->get_type(),
-					'external_id' => $external_id,
-					'wc_price'    => $wc_price,
-					'stock'       => $stock,
-					'manage_stock'=> $manage_stock,
-					'in_stock'    => $in_stock,
-				) );
+				$external_id = $resolved_items[ $pid ];
+				$price_minor = BMagniv_Wolt_Helpers::to_minor_units( $detail['wolt_price'] );
 
 				// Build price patch (minor units) - always send price
-				$price_patches[] = BMagniv_Wolt_Helpers::build_price_patch( $external_id, $wc_price );
+				$price_patches[] = array(
+					'external_id' => $external_id,
+					'price'       => $price_minor,
+				);
 
 				// Build inventory patch - only send quantity if stock is managed
-				$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : null;
-				$inventory_patches[] = BMagniv_Wolt_Helpers::build_inventory_patch( $external_id, $quantity, $in_stock );
+				$inventory_patch = array(
+					'external_id' => $external_id,
+					'in_stock'    => (bool) $detail['in_stock'],
+				);
+				if ( null !== $detail['quantity'] ) {
+					$inventory_patch['inventory'] = max( 0, (int) $detail['quantity'] );
+				}
+				$inventory_patches[] = $inventory_patch;
 
+				$item_summaries[ $external_id ] = array(
+					'product_id'       => $pid,
+					'name'             => $detail['name'],
+					'sku'              => $detail['sku'],
+					'wolt_external_id' => $external_id,
+					'match_by'         => $detail['match_by'],
+					'title_match'      => $detail['title_match'],
+					'wc_price'         => $detail['wc_price'],
+					'wolt_price'       => $detail['wolt_price'],
+					'price_minor'      => $price_minor,
+					'quantity'         => $detail['quantity'],
+					'in_stock'         => $detail['in_stock'],
+				);
+
+				// One consolidated debug line per item with the full patch data.
+				BMagniv_Wolt_Log::debug( '[DEBUG] בונה PATCH לוולט', array(
+					'venue'        => $venue_id,
+					'product_id'   => $pid,
+					'type'         => $detail['type'],
+					'external_id'  => $external_id,
+					'match_by'     => $detail['match_by'],
+					'wc_price'     => $detail['wc_price'],
+					'wolt_price'   => $detail['wolt_price'],
+					'price_minor'  => $price_minor,
+					'stock'        => $detail['stock'],
+					'manage_stock' => $detail['manage_stock'],
+					'in_stock'     => $detail['in_stock'],
+				) );
 			} catch ( Exception $e ) {
-				BMagniv_Wolt_Log::exception( $e, array( 'product_id' => $product_id, 'venue' => $venue_id ) );
+				BMagniv_Wolt_Log::exception( $e, array( 'product_id' => $detail['product_id'], 'venue' => $venue_id ) );
 			}
 		}
 
 		$successfully_synced = array();
+		$steps = array(); // full response from Wolt for each step
 
 		// Send in batches of 100 (Wolt API limit)
 		$batch_size = 100;
@@ -409,8 +452,13 @@ class BMagniv_Wolt_Menu {
 		if ( ! empty( $price_patches ) ) {
 			for ( $i = 0; $i < count( $price_patches ); $i += $batch_size ) {
 				$batch = array_slice( $price_patches, $i, $batch_size );
-				$price_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'price' );
-				if ( $price_result ) {
+				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'price' );
+				$steps['price'][] = array(
+					'http'         => $result['http'],
+					'full_response' => (string) $result['response'],
+					'external_ids' => array_column( $batch, 'external_id' ),
+				);
+				if ( $result['ok'] ) {
 					$successfully_synced = array_merge( $successfully_synced, array_column( $batch, 'external_id' ) );
 				}
 			}
@@ -420,26 +468,183 @@ class BMagniv_Wolt_Menu {
 		if ( ! empty( $inventory_patches ) ) {
 			for ( $i = 0; $i < count( $inventory_patches ); $i += $batch_size ) {
 				$batch = array_slice( $inventory_patches, $i, $batch_size );
-				$inventory_result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $batch ), 'inventory' );
-				if ( $inventory_result ) {
+				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items/inventory', array( 'data' => $batch ), 'inventory' );
+				$steps['inventory'][] = array(
+					'http'         => $result['http'],
+					'full_response' => (string) $result['response'],
+					'external_ids' => array_column( $batch, 'external_id' ),
+				);
+				if ( $result['ok'] ) {
 					$successfully_synced = array_merge( $successfully_synced, array_column( $batch, 'external_id' ) );
 				}
 			}
 		}
 
+		// Final sync-path summary: item data + calculated price (with markup) +
+		// Wolt's full response for every step.
+		BMagniv_Wolt_Log::info( 'סיכום סנכרון לוולט - נתיב מלא', array(
+			'venue'               => $venue_id,
+			'wolt_env'            => BMagniv_Wolt_Config::env(),
+			'items'               => array_values( $item_summaries ),
+			'steps'               => $steps,
+			'synced_external_ids' => array_values( array_unique( $successfully_synced ) ),
+		) );
+
 		// Map external_ids back to product_ids for queue removal
 		$successfully_synced_products = array();
 		foreach ( $product_ids as $product_id ) {
-			$product = wc_get_product( $product_id );
-			if ( $product ) {
-				$external_id = BMagniv_Wolt_Helpers::get_product_external_id( $product );
-				if ( in_array( $external_id, $successfully_synced, true ) ) {
-					$successfully_synced_products[] = $product_id;
-				}
+			if ( isset( $resolved_items[ $product_id ] ) && in_array( $resolved_items[ $product_id ], $successfully_synced, true ) ) {
+				$successfully_synced_products[] = $product_id;
 			}
 		}
 
 		return $successfully_synced_products;
+	}
+
+	/**
+	 * Normalize a product title for comparison (lowercase, single spaces).
+	 */
+	private static function normalize_title( $title ) {
+		$title = mb_strtolower( trim( (string) $title ) );
+		return preg_replace( '/\s+/u', ' ', $title );
+	}
+
+	/**
+	 * Resolve the external_id to use for each product by validating against
+	 * Wolt's live menu:
+	 *   1) Match by WC product SKU (against external_id AND sku on Wolt).
+	 *   2) If not found, match by the WC product ID.
+	 *   3) Compare the item title to confirm it is the same item.
+	 *
+	 * Products that cannot be resolved are NOT synced - Wolt's PATCH silently
+	 * ignores external_ids that don't match any menu item.
+	 *
+	 * @param string $venue_id
+	 * @param array  $product_ids
+	 * @return array product_id => array(external_id, match_by, title_match)
+	 */
+	private static function resolve_external_ids( $venue_id, $product_ids ) {
+		$map = array();
+
+		try {
+			$snap = self::get_menu_snapshot( $venue_id );
+
+			if ( ! $snap['ok'] ) {
+				// Cannot validate right now - fall back to SKU so sync can still run.
+				BMagniv_Wolt_Log::warning( 'לא ניתן לאמת מזהי מוצרים מול תפריט וולט - ממשיך עם SKU ללא אימות', array(
+					'venue' => $venue_id,
+					'error' => $snap['message'],
+				) );
+				foreach ( $product_ids as $product_id ) {
+					$p = wc_get_product( $product_id );
+					if ( $p ) {
+						$map[ $product_id ] = array(
+							'external_id' => BMagniv_Wolt_Helpers::get_product_external_id( $p ),
+							'match_by'    => 'unverified-sku-fallback',
+							'title_match' => null,
+						);
+					}
+				}
+				return $map;
+			}
+
+			// Index Wolt's menu items by external_id and by sku.
+			$by_external = array();
+			$by_sku = array();
+			foreach ( $snap['items'] as $item ) {
+				$ext = isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '';
+				$sku = isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '';
+				if ( '' !== $ext ) {
+					$by_external[ $ext ] = $item;
+				}
+				if ( '' !== $sku ) {
+					$by_sku[ $sku ] = $item;
+				}
+			}
+
+			foreach ( $product_ids as $product_id ) {
+				$p = wc_get_product( $product_id );
+				if ( ! $p ) {
+					continue;
+				}
+
+				$wc_name = self::normalize_title( $p->get_name() );
+				$sku = $p->get_sku();
+
+				// Candidates in priority order: WC SKU first, then WC product ID.
+				$candidates = array();
+				if ( $sku && (string) $sku !== (string) $product_id ) {
+					$candidates[] = array( 'key' => (string) $sku, 'by' => 'sku' );
+				}
+				$candidates[] = array( 'key' => (string) $product_id, 'by' => 'wc-product-id' );
+
+				foreach ( $candidates as $candidate ) {
+					$item = isset( $by_external[ $candidate['key'] ] )
+						? $by_external[ $candidate['key'] ]
+						: ( isset( $by_sku[ $candidate['key'] ] ) ? $by_sku[ $candidate['key'] ] : null );
+					if ( ! $item ) {
+						continue;
+					}
+
+					$wolt_name = '';
+					if ( isset( $item['product']['name'] ) && is_array( $item['product']['name'] ) && ! empty( $item['product']['name'] ) ) {
+						$wolt_name = self::normalize_title( $item['product']['name'][0]['value'] );
+					}
+
+					$title_match = false;
+					if ( '' !== $wolt_name ) {
+						if ( $wolt_name === $wc_name ) {
+							$title_match = true;
+						} else {
+							similar_text( $wc_name, $wolt_name, $percent );
+							$title_match = $percent >= 75;
+						}
+					}
+
+					if ( $title_match ) {
+						$map[ $product_id ] = array(
+							'external_id' => $candidate['key'],
+							'match_by'    => $candidate['by'],
+							'title_match' => true,
+						);
+						BMagniv_Wolt_Log::debug( '[DEBUG] מזהה מוצר אומת מול וולט', array(
+							'venue'            => $venue_id,
+							'product_id'       => $product_id,
+							'sku'              => $sku,
+							'wolt_external_id' => $candidate['key'],
+							'match_by'         => $candidate['by'],
+							'wc_name'          => $p->get_name(),
+							'wolt_name'        => $wolt_name,
+						) );
+						break; // resolved on this candidate
+					}
+
+					// Found by id/sku but the title doesn't match - probably a
+					// different item; try the next candidate (WC product ID).
+					BMagniv_Wolt_Log::warning( 'מזהה נמצא בוולט אבל הכותרת לא תואמת - בודק מזהה חלופי', array(
+						'venue'      => $venue_id,
+						'product_id' => $product_id,
+						'sku'        => $sku,
+						'candidate'  => $candidate['key'],
+						'match_by'   => $candidate['by'],
+						'wc_name'    => $p->get_name(),
+						'wolt_name'  => $wolt_name,
+					) );
+				}
+
+				if ( ! isset( $map[ $product_id ] ) ) {
+					BMagniv_Wolt_Log::warning( 'המוצר לא נמצא בתפריט וולט לפי SKU ולפי מזהה ווקומרס - לא יישלח', array(
+						'venue'      => $venue_id,
+						'product_id' => $product_id,
+						'sku'        => $sku,
+					) );
+				}
+			}
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'resolve_external_ids', 'venue' => $venue_id ) );
+		}
+
+		return $map;
 	}
 
 	/**
@@ -451,51 +656,73 @@ class BMagniv_Wolt_Menu {
 	 * @param string $type
 	 * @return bool
 	 */
+	/**
+	 * Send PATCH request to Wolt API.
+	 *
+	 * @param string $venue_id
+	 * @param string $path
+	 * @param array  $body
+	 * @param string $type
+	 * @return array{ok: bool, http: int, response: string} Full response from Wolt.
+	 */
 	private static function send_patch( $venue_id, $path, $body, $type ) {
-		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
-		if ( ! $token ) {
-			return false;
+		$result = array( 'ok' => false, 'http' => 0, 'response' => '' );
+
+		try {
+			$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
+			if ( ! $token ) {
+				BMagniv_Wolt_Log::error( "שליחת {$type} נכשלה - אין טוקן פעיל", array( 'venue' => $venue_id ) );
+				$result['response'] = 'no active token';
+				return $result;
+			}
+
+			$r = wp_remote_post(
+				BMagniv_Wolt_Config::host( 'api' ) . $path,
+				array(
+					'method'  => 'PATCH',
+					'timeout' => 30,
+					'headers' => array(
+						'Authorization' => 'Bearer ' . $token,
+						'Content-Type'  => 'application/json',
+						'Accept'        => 'application/json',
+					),
+					'body'    => wp_json_encode( $body ),
+				)
+			);
+
+			if ( is_wp_error( $r ) ) {
+				BMagniv_Wolt_Log::error( "שליחת {$type} נכשלה", array( 'venue' => $venue_id, 'error' => $r->get_error_message() ) );
+				$result['response'] = 'WP_Error: ' . $r->get_error_message();
+				return $result;
+			}
+
+			$code = (int) wp_remote_retrieve_response_code( $r );
+			$response = (string) wp_remote_retrieve_body( $r );
+			$result['http'] = $code;
+			$result['response'] = $response;
+
+			if ( $code >= 200 && $code < 300 ) {
+				BMagniv_Wolt_Log::info( "עדכון {$type} נשלח בהצלחה", array(
+					'venue'         => $venue_id,
+					'http'          => $code,
+					'items'         => count( $body['data'] ),
+					'external_ids'  => array_column( $body['data'], 'external_id' ),
+					'full_response' => $response,
+				) );
+				$result['ok'] = true;
+			} else {
+				BMagniv_Wolt_Log::error( "שליחת {$type} החזירה שגיאה", array(
+					'venue'         => $venue_id,
+					'http'          => $code,
+					'external_ids'  => array_column( $body['data'], 'external_id' ),
+					'full_response' => $response,
+				) );
+			}
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'send_patch', 'type' => $type, 'venue' => $venue_id ) );
 		}
 
-		$r = wp_remote_post(
-			BMagniv_Wolt_Config::host( 'api' ) . $path,
-			array(
-				'method'  => 'PATCH',
-				'timeout' => 30,
-				'headers' => array(
-					'Authorization' => 'Bearer ' . $token,
-					'Content-Type'  => 'application/json',
-					'Accept'        => 'application/json',
-				),
-				'body'    => wp_json_encode( $body ),
-			)
-		);
-
-		if ( is_wp_error( $r ) ) {
-			BMagniv_Wolt_Log::error( "שליחת {$type} נכשלה", array( 'venue' => $venue_id, 'error' => $r->get_error_message() ) );
-			BMagniv_Wolt_Log::debug( '[DEBUG] PATCH WP_Error מלא', array( 'type' => $type, 'venue' => $venue_id, 'path' => $path, 'item_count' => isset( $body['data'] ) ? count( $body['data'] ) : 0 ) );
-			return false;
-		}
-
-		$code = (int) wp_remote_retrieve_response_code( $r );
-		$response = wp_remote_retrieve_body( $r );
-
-		if ( $code >= 200 && $code < 300 ) {
-			BMagniv_Wolt_Log::info( "עדכון {$type} נשלח בהצלחה", array( 'venue' => $venue_id, 'http' => $code, 'items' => count( $body['data'] ) ) );
-			BMagniv_Wolt_Log::debug( '[DEBUG] PATCH התקבל בוולט', array(
-				'type'         => $type,
-				'venue'        => $venue_id,
-				'path'         => $path,
-				'http'         => $code,
-				'external_ids' => array_column( $body['data'], 'external_id' ),
-				'response'     => substr( $response, 0, 500 ),
-			) );
-			return true;
-		}
-
-		BMagniv_Wolt_Log::error( "שליחת {$type} החזירה שגיאה", array( 'venue' => $venue_id, 'http' => $code, 'response' => substr( $response, 0, 1000 ) ) );
-		BMagniv_Wolt_Log::debug( '[DEBUG] PATCH נדחה', array( 'type' => $type, 'venue' => $venue_id, 'path' => $path, 'http' => $code, 'sent_external_ids' => array_column( $body['data'], 'external_id' ) ) );
-		return false;
+		return $result;
 	}
 
 	/**
@@ -521,6 +748,15 @@ class BMagniv_Wolt_Menu {
 	 * @return array{ok: bool, message: string, items: array|null}
 	 */
 	public static function get_menu_snapshot( $venue_id ) {
+		try {
+			return self::get_menu_snapshot_raw( $venue_id );
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'get_menu_snapshot', 'venue' => $venue_id ) );
+			return array( 'ok' => false, 'message' => 'שגיאה בקריאת תפריט: ' . $e->getMessage(), 'items' => null );
+		}
+	}
+
+	private static function get_menu_snapshot_raw( $venue_id ) {
 		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
 		if ( ! $token ) {
 			BMagniv_Wolt_Log::error( 'קריאת תפריט וולט - אין טוקן פעיל', array( 'venue' => $venue_id ) );
@@ -623,6 +859,15 @@ class BMagniv_Wolt_Menu {
 	 * @return array{ok: bool, message: string}
 	 */
 	public static function fetch_venue_item( $venue_id, $external_id ) {
+		try {
+			return self::fetch_venue_item_raw( $venue_id, $external_id );
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'fetch_venue_item', 'venue' => $venue_id, 'external_id' => $external_id ) );
+			return array( 'ok' => false, 'message' => 'שגיאה בבדיקת הפריט מול וולט: ' . $e->getMessage() );
+		}
+	}
+
+	private static function fetch_venue_item_raw( $venue_id, $external_id ) {
 		$external_id = (string) $external_id;
 
 		$snap = self::get_menu_snapshot( $venue_id );

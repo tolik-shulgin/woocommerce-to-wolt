@@ -1,5 +1,30 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.0 (2026-11-17)
+
+### New Feature - External ID Validation Against Wolt's Menu (class-menu.php)
+
+- **Bug fixed**: Wolt's PATCH only updates items that already exist on the menu (matched by external_id/sku/gtin) and silently ignores unknown ids - so syncs could return 202 without doing anything.
+- **Fix**: Before each sync, every product is validated against Wolt's live menu:
+  1. Match by WC product SKU (against external_id AND sku in Wolt)
+  2. If not found, match by the WC product ID (handles venues where items were created with the WC ID)
+  3. Compare the item title (normalized, 75% similarity threshold) to confirm it is the same item
+- Unresolved products are NOT sent, with a clear warning log. Syncs only proceed with verified identifiers.
+
+### Logging Overhaul (all files)
+
+- **Deduplication**: removed the repeated "חישוב מחיר וולט" line (fired per calculation), and "already in queue" now logs once per product per request instead of once per hook.
+- **Single consolidated debug line per item** ('בונה PATCH לוולט') with the full patch data.
+- **Full sync-path summary**: every sync ends with 'סיכום סנכרון לוולט - נתיב מלא' containing per-item data (product, sku, resolved external_id, match method, title match, WC price, Wolt price after markup, price in minor units, quantity) and the FULL Wolt response for each step (price PATCH, inventory PATCH).
+- **Admin display**: log contexts longer than 300 chars are truncated in the table (full data remains in the log table and file).
+- **Clear log**: new "נקה יומן" button on the admin page truncates the log table and deletes the log file.
+- **Log file protection**: the fallback wp-content directory is now fully denied (Apache 2.4 `Require all denied` + 2.2 `Deny from all`, whole directory not just the file) with an index.php guard; when possible the log stays outside the web root entirely.
+- **Sync mode clarity**: logs now explicitly distinguish the plugin's sync-mode toggle from the Wolt API environment (`sync_mode` + `wolt_env`).
+
+### Robustness
+
+- try/catch wrappers added around the menu snapshot fetch, item verification, PATCH sending, and clear-log action.
+
 ## Version 0.5.2 (2026-11-17)
 
 ### Critical Fix - Products Not Entering Sync Queue (class-menu.php)

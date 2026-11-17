@@ -37,13 +37,7 @@ class BMagniv_Wolt_Helpers {
 			if ( $wolt_price - $raw_price > 1.0 ) {
 				$wolt_price = $integer_part + 0.90;
 			}
-			
-			BMagniv_Wolt_Log::info( 'חישוב מחיר וולט', array( 
-				'wc_price' => $wc_price, 
-				'markup' => $markup, 
-				'raw_price' => $raw_price,
-				'wolt_price' => $wolt_price 
-			) );
+
 			return $wolt_price;
 		} catch ( Exception $e ) {
 			BMagniv_Wolt_Log::exception( $e, array( 'wc_price' => $wc_price ) );

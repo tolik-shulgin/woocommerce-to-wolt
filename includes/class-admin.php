@@ -31,6 +31,7 @@ class BMagniv_Wolt_Admin {
 		'menu_sync_failed'  => array( 'error', 'סנכרון התפריט נכשל. בדוק את היומן.' ),
 		'export_created'    => array( 'success', 'קובץ הייצוא נוצר בהצלחה.' ),
 		'export_failed'     => array( 'error', 'יצירת קובץ הייצוא נכשלה. בדוק את היומן.' ),
+		'log_cleared'       => array( 'success', 'היומן נוקה בהצלחה. אפשר להתחיל בדיקה נקייה.' ),
 	);
 
 	public static function init() {
@@ -42,6 +43,7 @@ class BMagniv_Wolt_Admin {
 		add_action( 'admin_post_bmagniv_wolt_run_test', array( __CLASS__, 'action_run_test' ) );
 		add_action( 'admin_post_bmagniv_wolt_create_export', array( __CLASS__, 'action_create_export' ) );
 		add_action( 'admin_post_bmagniv_wolt_download_export', array( __CLASS__, 'action_download_export' ) );
+		add_action( 'admin_post_bmagniv_wolt_clear_log', array( __CLASS__, 'action_clear_log' ) );
 	}
 
 	public static function menu() {
@@ -140,6 +142,38 @@ class BMagniv_Wolt_Admin {
 			'test_product_ids' => $test_product_ids 
 		) );
 		self::back( array( 'wolt_msg' => 'settings_saved' ) );
+	}
+
+	/**
+	 * Admin action: clear the log table + delete the log file (fresh test start).
+	 */
+	public static function action_clear_log() {
+		if ( ! current_user_can( self::CAP ) ) {
+			wp_die( 'אין הרשאה' );
+		}
+		check_admin_referer( 'bmagniv_wolt_clear_log' );
+
+		try {
+			global $wpdb;
+			$table = $wpdb->prefix . 'bmagniv_wolt_log';
+			$wpdb->query( "TRUNCATE TABLE {$table}" ); // phpcs:ignore WordPress.DB
+
+			$log_file = BMagniv_Wolt_Config::log_file_path();
+			if ( file_exists( $log_file ) ) {
+				@unlink( $log_file );
+			}
+
+			// Make sure the (re)created file is protected.
+			BMagniv_Wolt_Config::protect_log_file();
+
+			BMagniv_Wolt_Log::info( 'היומן נוקה על ידי מנהל - התחלה נקייה' );
+
+			self::back( array( 'wolt_msg' => 'log_cleared' ) );
+		} catch ( Exception $e ) {
+			BMagniv_Wolt_Log::exception( $e, array( 'context' => 'action_clear_log' ) );
+			self::back( array( 'wolt_msg' => 'test_failed' ) );
+		}
+		exit;
 	}
 
 	public static function action_run_test() {
@@ -654,12 +688,20 @@ class BMagniv_Wolt_Admin {
 		}
 
 		echo '<h2>יומן</h2>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-bottom:8px">';
+		wp_nonce_field( 'bmagniv_wolt_clear_log' );
+		echo '<input type="hidden" name="action" value="bmagniv_wolt_clear_log">';
+		echo '<button class="button button-secondary" type="submit" onclick="return confirm(\'לנקות את היומן? כל הרשומות וקובץ הלוג יימחקו.\')">נקה יומן</button>';
+		echo '<span class="description" style="margin-inline-start:8px">קובץ לוג: <code dir="ltr">' . esc_html( BMagniv_Wolt_Config::log_file_path() ) . '</code>' . ( strpos( BMagniv_Wolt_Config::log_file_path(), WP_CONTENT_DIR ) === 0 ? ' (מוגן מגישה מהאתר ע"י .htaccess)' : ' (מחוץ לתיקיית האתר - לא נגיש מהאינטרנט)' ) . '</span>';
+		echo '</form>';
 		$log = BMagniv_Wolt_Log::recent( 50 );
 		if ( ! $log ) {
 			echo '<p>ריק.</p>';
 		} else {
 			// Scroll wrapper + fixed layout so long JSON contexts never push the
 			// table under the fixed admin sidebar.
+			// Long contexts are TRUNCATED in the display - the full data is always
+			// in the log table/file itself.
 			echo '<div style="max-width:100%;overflow-x:auto">';
 			echo '<table class="widefat striped" style="width:100%;max-width:1200px;table-layout:fixed"><tbody>';
 			foreach ( $log as $l ) {
@@ -668,12 +710,18 @@ class BMagniv_Wolt_Admin {
 					: ( 'warning' === $l->level
 						? '<span style="color:#996800">אזהרה</span>'
 						: ( 'debug' === $l->level ? '<span style="color:#2271b1">דיבוג</span>' : 'מידע' ) );
+
+				$context = (string) $l->context;
+				if ( strlen( $context ) > 300 ) {
+					$context = substr( $context, 0, 300 ) . ' … (הנתונים המלאים בקובץ הלוג)';
+				}
+
 				printf(
-					'<tr><td style="white-space:nowrap;width:130px">%s</td><td style="width:70px">%s</td><td style="word-break:break-word">%s</td><td dir="ltr" style="text-align:left;font-size:11px;word-break:break-all;white-space:normal;max-height:140px;overflow-y:auto;width:50%%">%s</td></tr>',
+					'<tr><td style="white-space:nowrap;width:130px">%s</td><td style="width:70px">%s</td><td style="word-break:break-word">%s</td><td dir="ltr" style="text-align:left;font-size:11px;word-break:break-all;white-space:normal;width:50%%">%s</td></tr>',
 					esc_html( self::local_time( $l->created_at ) ),
 					$level_label,
 					esc_html( $l->message ),
-					esc_html( (string) $l->context )
+					esc_html( $context )
 				);
 			}
 			echo '</tbody></table>';

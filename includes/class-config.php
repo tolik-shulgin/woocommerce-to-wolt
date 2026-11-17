@@ -211,20 +211,35 @@ class BMagniv_Wolt_Config {
 	}
 
 	/**
-	 * Ensure log file is protected from web access.
-	 * Creates .htaccess in the log directory if using wp-content fallback.
+	 * Ensure log files are protected from web access.
+	 * - Preferred: log directory is OUTSIDE the web root (no protection needed).
+	 * - Fallback: inside wp-content -> .htaccess denies the whole directory
+	 *   (Apache 2.4 + 2.2 syntax) + index.php guard.
 	 */
 	public static function protect_log_file() {
 		$log_path = self::log_file_path();
 		$log_dir = dirname( $log_path );
-		
-		// If log is in wp-content, create .htaccess to deny access
+
+		// If the log is inside the web root, hard-deny the whole directory.
 		if ( strpos( $log_path, WP_CONTENT_DIR ) === 0 ) {
 			$htaccess_path = $log_dir . '/.htaccess';
-			$htaccess_content = "# Protect BMagniv Wolt logs\n<Files \"bmagniv-wolt-debug.log\">\n    Order Allow,Deny\n    Deny from all\n</Files>\n";
-			
-			if ( ! file_exists( $htaccess_path ) || strpos( file_get_contents( $htaccess_path ), 'bmagniv-wolt-debug.log' ) === false ) {
-				@file_put_contents( $htaccess_path, $htaccess_content, FILE_APPEND | LOCK_EX );
+			$htaccess_content = "# Protect BMagniv Wolt logs - deny ALL web access to this directory\n"
+				. "<IfModule mod_authz_core.c>\n"
+				. "    Require all denied\n"
+				. "</IfModule>\n"
+				. "<IfModule !mod_authz_core.c>\n"
+				. "    Order Allow,Deny\n"
+				. "    Deny from all\n"
+				. "</IfModule>\n";
+
+			if ( ! file_exists( $htaccess_path ) || strpos( file_get_contents( $htaccess_path ), 'Require all denied' ) === false ) {
+				@file_put_contents( $htaccess_path, $htaccess_content, LOCK_EX );
+			}
+
+			// Extra guard: no PHP execution / directory listing.
+			$index_path = $log_dir . '/index.php';
+			if ( ! file_exists( $index_path ) ) {
+				@file_put_contents( $index_path, "<?php\nhttp_response_code( 403 );\nexit;\n" );
 			}
 		}
 	}
