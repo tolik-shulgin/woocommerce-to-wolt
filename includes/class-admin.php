@@ -193,6 +193,16 @@ class BMagniv_Wolt_Admin {
 				$code = (int) wp_remote_retrieve_response_code( $r );
 				return array( 'ok' => $code >= 200 && $code < 300, 'message' => 'HTTP ' . $code );
 
+			case 'check_item_price':
+				if ( ! $venue_id ) {
+					return array( 'ok' => false, 'message' => 'יש לבחור חנות' );
+				}
+				$external_id = isset( $_POST['item_external_id'] ) ? sanitize_text_field( wp_unslash( $_POST['item_external_id'] ) ) : '';
+				if ( ! $external_id ) {
+					return array( 'ok' => false, 'message' => 'יש להזין מזהה מוצר (external_id / SKU)' );
+				}
+				return BMagniv_Wolt_Menu::fetch_venue_item( $venue_id, $external_id );
+
 			case 'price_calc':
 				$wc_price = 100; // test price
 				$wolt_price = BMagniv_Wolt_Helpers::calculate_wolt_price( $wc_price );
@@ -541,6 +551,7 @@ class BMagniv_Wolt_Admin {
 		echo '<tr><th scope="row">סוג בדיקה</th><td><select name="test_type" style="width:300px">';
 		echo '<option value="connection">בדיקת חיבור לוולט</option>';
 		echo '<option value="menu_fetch">קריאת תפריט מוולט</option>';
+		echo '<option value="check_item_price">בדיקת מחיר מוצר בוולט (לפי SKU/מזהה)</option>';
 		echo '<option value="price_calc">בדיקת חישוב מחיר (+30%%)</option>';
 		echo '<option value="log_file">בדיקת כתיבה לקובץ לוג</option>';
 		echo '<option value="export_file">בדיקת יצירת קובץ ייצוא XLSX</option>';
@@ -553,7 +564,8 @@ class BMagniv_Wolt_Admin {
 				printf( '<option value="%s">%s (%s)</option>', esc_attr( $v->wolt_venue_id ), esc_html( $v->wolt_venue_id ), esc_html( $v->env ) );
 			}
 		}
-		echo '</select><p class="description">נדרש עבור: בדיקת חיבור, קריאת תפריט. <strong>לא נדרש עבור: בדיקת אישורים.</strong></p></td></tr>';
+		echo '</select><p class="description">נדרש עבור: בדיקת חיבור, קריאת תפריט, בדיקת מחיר מוצר. <strong>לא נדרש עבור: בדיקת אישורים.</strong></p></td></tr>';
+		echo '<tr><th scope="row">מזהה מוצר (external_id / SKU)</th><td><input type="text" name="item_external_id" dir="ltr" style="width:300px" placeholder="לדוגמה: 1228322863052"><p class="description">נדרש עבור: בדיקת מחיר מוצר בוולט. מזהה זהה ל-external_id שנשלח ב-PATCH (בדרך כלל ה-SKU של המוצר).</p></td></tr>';
 		echo '</tbody></table>';
 		echo '<p><button class="button button-secondary" type="submit">הרץ בדיקה</button></p>';
 		echo '</form>';

@@ -29,6 +29,13 @@
 - **Fix**: Added `warning()` method.
 - **File**: `class-log.php`
 
+### New Feature - Verify Item Price in Wolt (class-menu.php, class-admin.php, class-cli.php)
+
+- **Problem**: `PATCH /venues/{id}/items` returns `202 Accepted` with an empty body - Wolt processes the update asynchronously, so there is no way to see from the PATCH response whether the price actually changed.
+- **Fix**: New `BMagniv_Wolt_Menu::fetch_venue_item()` uses `GET /v2/venues/{id}/menu`, polls the returned `resource_url` until status `READY`, then looks up the item by external_id/SKU and reports its live `price` (minor + major units), `enabled` and `inventory_mode`.
+- **Admin**: New test "בדיקת מחיר מוצר בוולט (לפי SKU/מזהה)" in the manual tests form (requires venue + item external_id).
+- **CLI**: `wp bmagniv-wolt item <sku>` - e.g. `wp bmagniv-wolt item 1228322863052`.
+
 ## Version 0.5.1 (2026-11-08)
 
 ### Security Fixes (Critical)

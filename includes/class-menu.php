@@ -511,6 +511,138 @@ class BMagniv_Wolt_Menu {
 	}
 
 	/**
+	 * Fetch the current state of a single item from Wolt's live menu.
+	 *
+	 * Wolt's PATCH /venues/{id}/items returns 202 (accepted, processed asynchronously)
+	 * with no body - so to verify a price/qty update actually landed, we use
+	 * GET /v2/venues/{id}/menu which returns a `resource_url` that we poll until
+	 * status is READY, then look up the item by external_id/SKU.
+	 *
+	 * @param string $venue_id
+	 * @param string $external_id Item external_id or SKU (e.g. the product SKU).
+	 * @return array{ok: bool, message: string}
+	 */
+	public static function fetch_venue_item( $venue_id, $external_id ) {
+		$token = BMagniv_Wolt_OAuth::access_token( $venue_id );
+		if ( ! $token ) {
+			BMagniv_Wolt_Log::error( 'בדיקת מחיר בוולט - אין טוקן פעיל', array( 'venue' => $venue_id ) );
+			return array( 'ok' => false, 'message' => 'אין טוקן פעיל לחנות' );
+		}
+
+		$external_id = (string) $external_id;
+
+		// Step 1: request a menu snapshot.
+		$r = wp_remote_get(
+			BMagniv_Wolt_Config::host( 'api' ) . '/v2/venues/' . rawurlencode( $venue_id ) . '/menu',
+			array(
+				'timeout' => 30,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $token,
+					'Accept'        => 'application/json',
+				),
+			)
+		);
+
+		if ( is_wp_error( $r ) ) {
+			return array( 'ok' => false, 'message' => 'שגיאת רשת: ' . $r->get_error_message() );
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $r );
+		$body = json_decode( wp_remote_retrieve_body( $r ), true );
+		$resource_url = isset( $body['resource_url'] ) ? $body['resource_url'] : '';
+
+		if ( ! ( $code >= 200 && $code < 300 ) || ! $resource_url ) {
+			BMagniv_Wolt_Log::debug( '[DEBUG] GET menu נדחה', array(
+				'venue' => $venue_id,
+				'http'  => $code,
+				'body'  => substr( (string) wp_remote_retrieve_body( $r ), 0, 500 ),
+			) );
+			return array( 'ok' => false, 'message' => 'HTTP ' . $code . ': ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ) );
+		}
+
+		BMagniv_Wolt_Log::debug( '[DEBUG] GET menu התקבל, ממתין לסנפשוט', array(
+			'venue'        => $venue_id,
+			'request_id'   => isset( $body['request_id'] ) ? $body['request_id'] : '',
+			'resource_url' => $resource_url,
+		) );
+
+		// Step 2: poll the resource_url until READY (max 5 attempts, 2s apart).
+		for ( $i = 0; $i < 5; $i++ ) {
+			sleep( 2 );
+
+			$poll = wp_remote_get( $resource_url, array(
+				'timeout' => 30,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $token,
+					'Accept'        => 'application/json',
+				),
+			) );
+
+			if ( is_wp_error( $poll ) ) {
+				return array( 'ok' => false, 'message' => 'שגיאת רשת בבדיקת סנפשוט: ' . $poll->get_error_message() );
+			}
+
+			$poll_body = json_decode( wp_remote_retrieve_body( $poll ), true );
+			$status = isset( $poll_body['status'] ) ? $poll_body['status'] : '';
+
+			BMagniv_Wolt_Log::debug( '[DEBUG] poll menu snapshot', array(
+				'venue'   => $venue_id,
+				'attempt' => $i + 1,
+				'status'  => $status,
+			) );
+
+			if ( 'ERROR' === $status ) {
+				return array( 'ok' => false, 'message' => 'וולט החזיר שגיאה בבקשת התפריט: ' . ( isset( $poll_body['error'] ) ? $poll_body['error'] : 'unknown' ) );
+			}
+
+			if ( 'READY' !== $status || empty( $poll_body['menu'] ) || empty( $poll_body['menu']['items'] ) ) {
+				continue;
+			}
+
+			// Step 3: find our item by external_id or SKU.
+			foreach ( $poll_body['menu']['items'] as $item ) {
+				$item_external = isset( $item['product']['external_id'] ) ? (string) $item['product']['external_id'] : '';
+				$item_sku      = isset( $item['product']['sku'] ) ? (string) $item['product']['sku'] : '';
+
+				if ( $item_external === $external_id || ( '' !== $item_sku && $item_sku === $external_id ) ) {
+					$price_minor = isset( $item['price'] ) ? (int) $item['price'] : null;
+
+					$result = array(
+						'external_id'    => $item_external,
+						'sku'            => $item_sku,
+						'name'           => isset( $item['product']['name'][0]['value'] ) ? $item['product']['name'][0]['value'] : '',
+						'price_minor'    => $price_minor,
+						'price_major'    => null !== $price_minor ? round( $price_minor / 100, 2 ) : null,
+						'enabled'        => isset( $item['enabled']['enabled'] ) ? (bool) $item['enabled']['enabled'] : null,
+						'inventory_mode' => isset( $item['inventory_mode'] ) ? $item['inventory_mode'] : '',
+					);
+
+					BMagniv_Wolt_Log::debug( '[DEBUG] מצב מוצר מול וולט', array( 'venue' => $venue_id, 'item' => $result ) );
+
+					return array(
+						'ok' => true,
+						'message' => sprintf(
+							'נמצא בוולט: %s | מחיר: %s (minor: %s) | enabled: %s | inventory_mode: %s',
+							$result['name'] ? $result['name'] : $external_id,
+							null !== $result['price_major'] ? $result['price_major'] : '?',
+							null !== $price_minor ? $price_minor : '?',
+							null === $result['enabled'] ? '?' : ( $result['enabled'] ? 'true' : 'false' ),
+							$result['inventory_mode'] ? $result['inventory_mode'] : '-'
+						),
+					);
+				}
+			}
+
+			return array(
+				'ok'      => false,
+				'message' => 'הפריט ' . $external_id . ' לא נמצא בתפריט וולט. ייתכן שהעדכון עדיין בעיבוד, או שהמזהה לא תואם לאף פריט בתפריט.',
+			);
+		}
+
+		return array( 'ok' => false, 'message' => 'פג זמן ההמתנה לתפריט וולט (status PENDING) - נסה שוב בעוד רגע' );
+	}
+
+	/**
 	 * Admin action for manual menu sync (batch only).
 	 */
 	public static function action_sync_menu() {
