@@ -1,5 +1,20 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.2 (2026-11-18)
+
+### Payload now sends sku (= WordPress product post ID) instead of external_id (class-menu.php)
+
+- **Per Wolt development team feedback**: the PATCH payload now includes `sku`
+  (set to the WordPress product post ID) as the item identifier, and
+  `external_id` set to the WooCommerce product's actual SKU. Previously only
+  `external_id` was sent, which Wolt does not use for matching.
+- Price PATCH and inventory PATCH payloads both carry `sku` + `external_id`.
+- Sync-path summary and debug log now show both `wolt_sku` (sent as `sku`) and
+  `external_id` (sent as `external_id`) per item.
+- Queue removal maps back by product_id (tracked per batch) instead of
+  comparing external_id strings.
+- Pricing is unchanged (already in minor units, e.g. 1290 for ₪12.90).
+
 ## Version 0.6.1 (2026-11-17)
 
 ### Full Request + Response Logging for Every Wolt API Call (class-menu.php)
