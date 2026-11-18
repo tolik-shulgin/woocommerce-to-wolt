@@ -1,5 +1,15 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.3 (2026-11-18)
+
+### PATCH payload: send only sku (= WordPress product post ID), drop external_id (class-menu.php)
+
+- **Root cause of HTTP 400**: Wolt's PATCH requires **exactly one** of `external_id`, `sku`, or `gtin` per item. We were sending both `sku` AND `external_id`, which Wolt rejects. Empty `external_id` values also caused "Must not be blank" and "No duplicates allowed for external_id" errors.
+- **Fix**: The PATCH payload now sends ONLY `sku` (= WordPress product post ID). `external_id` is no longer included in the payload at all — per Wolt dev team instruction ("פיילואד שיהיה sku ולא external_id").
+- **Inventory PATCH**: `inventory` field is now always included (0 when stock is not managed/unknown). Wolt requires it on every item in the inventory PATCH — previously it was omitted for unmanaged stock, causing "Missing required creator property 'inventory'".
+- Price stays in minor units (unchanged, e.g. 2590 for ₪25.90).
+- Debug log and sync-path summary updated to reflect `sku`-only payload.
+
 ## Version 0.6.2 (2026-11-18)
 
 ### Payload now sends sku (= WordPress product post ID) instead of external_id (class-menu.php)

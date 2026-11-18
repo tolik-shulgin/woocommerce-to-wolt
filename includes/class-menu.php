@@ -394,27 +394,25 @@ class BMagniv_Wolt_Menu {
 
 				$price_minor = BMagniv_Wolt_Helpers::to_minor_units( $detail['wolt_price'] );
 
-				// Wolt requires 'sku' in the payload (= WordPress product post ID).
-				// 'external_id' carries the WooCommerce product's actual SKU.
-				$wc_sku = $detail['sku']; // WooCommerce product SKU (may be empty)
-
-				// Build price patch (minor units) - always send price
+				// Build price patch (minor units) - always send price.
+				// Identifier: 'sku' = WordPress product post ID (only one identifier allowed).
 				$price_patches[] = array(
-					'sku'         => $pid,
-					'external_id' => $wc_sku,
-					'price'       => $price_minor,
+					'sku'  => $pid,
+					'price'=> $price_minor,
 				);
 				$price_patch_products[] = $pid;
 
-				// Build inventory patch - only send quantity if stock is managed
+				// Build inventory patch.
+				// Wolt requires 'inventory' on every item in the inventory PATCH.
+				// Send 0 when stock is not managed / unknown.
+				$inventory_qty = null !== $detail['quantity']
+					? max( 0, (int) $detail['quantity'] )
+					: 0;
 				$inventory_patch = array(
-					'sku'         => $pid,
-					'external_id' => $wc_sku,
-					'in_stock'    => (bool) $detail['in_stock'],
+					'sku'       => $pid,
+					'in_stock'  => (bool) $detail['in_stock'],
+					'inventory' => $inventory_qty,
 				);
-				if ( null !== $detail['quantity'] ) {
-					$inventory_patch['inventory'] = max( 0, (int) $detail['quantity'] );
-				}
 				$inventory_patches[] = $inventory_patch;
 				$inventory_patch_products[] = $pid;
 
@@ -423,7 +421,7 @@ class BMagniv_Wolt_Menu {
 					'name'          => $detail['name'],
 					'sku'           => $detail['sku'],
 					'wolt_sku'      => $pid,   // sent as 'sku' in payload
-					'external_id'   => $wc_sku, // sent as 'external_id' in payload
+					'wc_sku'        => $detail['sku'], // WC product SKU (not sent in payload)
 					'match_by'      => $detail['match_by'],
 					'title_match'   => $detail['title_match'],
 					'wc_price'      => $detail['wc_price'],
@@ -439,7 +437,7 @@ class BMagniv_Wolt_Menu {
 					'product_id'  => $pid,
 					'type'        => $detail['type'],
 					'sku'         => $pid,
-					'external_id' => $wc_sku,
+					'wc_sku'      => $detail['sku'],
 					'match_by'    => $detail['match_by'],
 					'wc_price'    => $detail['wc_price'],
 					'wolt_price'  => $detail['wolt_price'],
