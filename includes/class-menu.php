@@ -396,25 +396,28 @@ class BMagniv_Wolt_Menu {
 
 				// Build price patch (minor units) - always send price.
 				// Identifier: 'sku' = WordPress product post ID (only one identifier allowed).
+				// 'in_stock' controls visibility (out of stock) per Wolt spec.
 				$price_patches[] = array(
-					'sku'  => $pid,
-					'price'=> $price_minor,
+					'sku'      => $pid,
+					'price'    => $price_minor,
+					'in_stock' => (bool) $detail['in_stock'],
 				);
 				$price_patch_products[] = $pid;
 
 				// Build inventory patch.
-				// Wolt requires 'inventory' on every item in the inventory PATCH.
-				// Send 0 when stock is not managed / unknown.
-				$inventory_qty = null !== $detail['quantity']
-					? max( 0, (int) $detail['quantity'] )
-					: 0;
-				$inventory_patch = array(
-					'sku'       => $pid,
-					'in_stock'  => (bool) $detail['in_stock'],
-					'inventory' => $inventory_qty,
-				);
-				$inventory_patches[] = $inventory_patch;
-				$inventory_patch_products[] = $pid;
+				// Only send inventory for products that actually manage stock.
+				// Wolt: 'inventory' is an optional count that does NOT change visibility
+				// (visibility is governed by 'in_stock' on the items PATCH).
+				// Sending 'inventory: 0' for non-stock-managed products resets
+				// Wolt's manually-set inventory count to 0 - avoid that.
+				if ( $detail['manage_stock'] && null !== $detail['quantity'] ) {
+					$inventory_patch = array(
+						'sku'       => $pid,
+						'inventory' => max( 0, (int) $detail['quantity'] ),
+					);
+					$inventory_patches[] = $inventory_patch;
+					$inventory_patch_products[] = $pid;
+				}
 
 				$item_summaries[ $pid ] = array(
 					'product_id'    => $pid,

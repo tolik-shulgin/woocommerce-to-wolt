@@ -1,5 +1,26 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.4 (2026-11-18)
+
+### Inventory sync fix: only send inventory for stock-managed products (class-menu.php)
+
+- **Root cause**: the inventory PATCH was sending `inventory: 0` for every product
+  that doesn't manage stock (manage_stock=false, quantity=null). Wolt interpreted
+  this as "set inventory to 0", overwriting any manually-set inventory count in
+  Wolt's admin dashboard. The user reported: set inventory to 10 in Wolt, after
+  sync it shows 0.
+- **Per Wolt kit docs**: `in_stock` controls visibility (on `PATCH /items`),
+  `inventory` is an optional count (on `PATCH /items/inventory`) that does NOT
+  change visibility. Sending `inventory: 0` alone leaves the item on sale but
+  sets the count to 0.
+- **Fix**:
+  - Price PATCH (`/items`): now includes `in_stock` field (was missing).
+  - Inventory PATCH (`/items/inventory`): only includes products that actually
+    manage stock (`manage_stock=true` AND `quantity` is not null). Products
+    without stock management are excluded — their inventory count is never
+    reset to 0.
+  - Removed `in_stock` from the inventory PATCH (it belongs on the items PATCH).
+
 ## Version 0.6.3 (2026-11-18)
 
 ### PATCH payload: send only sku (= WordPress product post ID), drop external_id (class-menu.php)
