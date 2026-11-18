@@ -1,5 +1,22 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.8 (2026-11-18)
+
+### Cron deduplication fix
+
+- **Root cause of duplicate cron log lines**: `schedule()` runs on every
+  `init()` (every page load + every wp-cron.php hit). When the server cron
+  hits `wp-cron.php`, the same cron event could fire multiple times
+  simultaneously, producing duplicate `Cron התחיל/הסתיים` log lines.
+- **Fix**: added static deduplication in each cron run method
+  (`run`, `run_batch`, `run_inbox`, `run_order_reconcile`) — tracks the
+  last `started_at` per hook name and skips duplicate calls with the same
+  timestamp.
+- **Queue note**: `bmagniv_wolt_sync_queue` items stay in the DB option
+  until `process_batch()` successfully syncs and removes them. Failed syncs
+  (earlier HTTP 400 errors) leave items in the queue — that's why items show
+  even without making changes.
+
 ## Version 0.6.7 (2026-11-18)
 
 ### Cron scheduling fix: register schedules on every plugin load

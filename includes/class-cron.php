@@ -51,9 +51,29 @@ class BMagniv_Wolt_Cron {
 		wp_clear_scheduled_hook( self::ORDER_RECONCILE_HOOK );
 	}
 
+	// Track last run start time per hook to prevent duplicate execution
+	// when wp-cron.php is hit multiple times (server cron + page loads).
+	private static $last_run_start = array();
+
+	private static function should_run( $hook_name, $start ) {
+		$key = $hook_name . ':' . gmdate( 'Y-m-d H:i:s', $start );
+		if ( isset( self::$last_run_start[ $key ] ) ) {
+			return false;
+		}
+		self::$last_run_start[ $key ] = true;
+		// Keep the array small
+		if ( count( self::$last_run_start ) > 50 ) {
+			self::$last_run_start = array_slice( self::$last_run_start, -25, null, true );
+		}
+		return true;
+	}
+
 	/** Returns array venue_id => result. */
 	public static function run( $force_all = false ) {
 		$start = microtime( true );
+		if ( ! self::should_run( self::HOOK, $start ) ) {
+			return array();
+		}
 		BMagniv_Wolt_Log::info( 'Cron התחיל: dayily_token_refresh', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
 
 		$out = array();
@@ -80,6 +100,9 @@ class BMagniv_Wolt_Cron {
 
 	public static function run_batch() {
 		$start = microtime( true );
+		if ( ! self::should_run( self::BATCH_HOOK, $start ) ) {
+			return;
+		}
 		BMagniv_Wolt_Log::info( 'Cron התחיל: batch_sync_products', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
 
 		do_action( 'bmagniv_wolt_batch_sync' );
@@ -91,6 +114,9 @@ class BMagniv_Wolt_Cron {
 
 	public static function run_inbox() {
 		$start = microtime( true );
+		if ( ! self::should_run( self::INBOX_HOOK, $start ) ) {
+			return;
+		}
 		BMagniv_Wolt_Log::info( 'Cron התחיל: process_inbox', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
 
 		do_action( 'bmagniv_wolt_process_inbox' );
@@ -102,6 +128,9 @@ class BMagniv_Wolt_Cron {
 
 	public static function run_order_reconcile() {
 		$start = microtime( true );
+		if ( ! self::should_run( self::ORDER_RECONCILE_HOOK, $start ) ) {
+			return;
+		}
 		BMagniv_Wolt_Log::info( 'Cron התחיל: reconcile_wolt_orders', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
 
 		$result = BMagniv_Wolt_Orders::reconcile_orders();
