@@ -1,5 +1,22 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.5 (2026-11-18)
+
+### Variable product inventory fix: aggregate stock from variations (class-menu.php)
+
+- **Root cause**: For variable products, stock is managed at the variation level,
+  but Wolt uses the **parent product ID** as SKU. The parent product typically has
+  `manage_stock = false`, so the inventory PATCH was skipped entirely — Wolt's
+  inventory count was never updated, even when variation stock changed.
+- **Fix**:
+  - Variable (parent) products now aggregate stock from all variations that
+    manage stock: sums `stock_quantity` across variations, sets `manage_stock`
+    and `quantity` accordingly for the inventory PATCH.
+  - Variation products are **skipped** in the sync entirely — Wolt uses the
+    parent product ID as SKU, so variation patches would never match a Wolt item.
+    The parent handles both price and inventory.
+- Price sync continues to work as before (parent price is sent).
+
 ## Version 0.6.4 (2026-11-18)
 
 ### Inventory sync fix: only send inventory for stock-managed products (class-menu.php)

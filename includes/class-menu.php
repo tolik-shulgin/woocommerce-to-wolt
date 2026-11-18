@@ -313,15 +313,53 @@ class BMagniv_Wolt_Menu {
 				continue;
 			}
 
+			// Skip variation products: Wolt uses the parent product ID as SKU,
+			// so variation inventory/price patches would not match any Wolt item.
+			// Variable (parent) products handle everything: price comes from the
+			// parent, stock is aggregated from variations below.
+			if ( $product->is_type( 'variation' ) ) {
+				continue;
+			}
+
+			// For variable products, stock is managed at the variation level,
+			// not the parent. Wolt uses the parent product ID as SKU, so we
+			// must aggregate stock from all variations that manage stock and
+			// apply it to the parent product's inventory sync.
+			if ( $product->is_type( 'variable' ) ) {
+				$variations = $product->get_available_variations();
+				$total_stock = 0;
+				$any_manage_stock = false;
+				$any_in_stock = false;
+				foreach ( $variations as $variation_data ) {
+					$variation = wc_get_product( $variation_data['variation_id'] );
+					if ( ! $variation ) {
+						continue;
+					}
+					if ( $variation->get_manage_stock() ) {
+						$any_manage_stock = true;
+						$var_stock = $variation->get_stock_quantity();
+						if ( null !== $var_stock ) {
+							$total_stock += (int) $var_stock;
+						}
+					}
+					if ( $variation->is_in_stock() ) {
+						$any_in_stock = true;
+					}
+				}
+				$manage_stock = $any_manage_stock;
+				$stock = $any_manage_stock ? $total_stock : null;
+				$quantity = $any_manage_stock ? max( 0, (int) $total_stock ) : null;
+				$in_stock = $any_in_stock;
+			} else {
+				$stock = $product->get_stock_quantity();
+				$manage_stock = $product->get_manage_stock();
+				$in_stock = $product->is_in_stock();
+				$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : null;
+			}
+
 			$external_id = BMagniv_Wolt_Helpers::get_product_external_id( $product );
 			$wc_price = (float) $product->get_price();
 			$wolt_price = BMagniv_Wolt_Helpers::calculate_wolt_price( $wc_price );
-			$stock = $product->get_stock_quantity();
-			$manage_stock = $product->get_manage_stock();
-			$in_stock = $product->is_in_stock();
-
-			// For products without stock management, don't send quantity (0), only in_stock
-			$quantity = $manage_stock && null !== $stock ? max( 0, (int) $stock ) : null;
 
 			$sync_details['items'][] = array(
 				'product_id'    => $product_id,
