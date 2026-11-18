@@ -1,5 +1,22 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.9 (2026-11-18)
+
+### Log rotation (max 10 MB) + order sync debug logging
+
+- **Log file rotation**: the debug log file is now capped at 10 MB. When it exceeds
+  the limit, the oldest lines are trimmed to keep the file under ~9 MB, so new
+  lines can keep being written. Prevents the log file from growing unbounded.
+- **Order sync debug logging**: added detailed log lines at every step of the
+  Wolt order flow so you can trace exactly what happens when an order is placed:
+  - Webhook received and stored in inbox
+  - Order notification processed (dry-run vs production mode)
+  - WC order created from Wolt order
+  - Stock reduced on WC products (`wc_reduce_stock_levels`)
+  - Each order item matched to a WC product by SKU/pos_id/gtin (or logged as
+    unmatched if no product found)
+  - Unknown order statuses logged as warnings
+
 ## Version 0.6.8 (2026-11-18)
 
 ### Cron deduplication fix

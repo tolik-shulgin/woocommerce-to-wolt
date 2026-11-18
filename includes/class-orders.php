@@ -129,6 +129,10 @@ class BMagniv_Wolt_Orders {
 			return self::update_wc_order_status( $order_id, $status );
 		}
 
+		BMagniv_Wolt_Log::warning( 'סטטוס הזמנה לא מוכר - לא יבוצע כלום', array(
+			'wolt_order_id' => $order_id,
+			'status'        => $status,
+		) );
 		return true;
 	}
 
@@ -185,13 +189,21 @@ class BMagniv_Wolt_Orders {
 			// Set order total with proper tax handling
 			self::set_order_total( $order, $order_data );
 
-			 // Reduce stock levels for this order
+			// Reduce stock levels for this order
 			wc_reduce_stock_levels( $order_id );
+
+			BMagniv_Wolt_Log::info( 'מלאי הופחת למוצרים בהזמנה', array(
+				'wc_order_id'  => $order_id,
+				'wolt_order_id' => $wolt_order_id,
+			) );
 
 			// Save order
 			$order->save();
 
-			BMagniv_Wolt_Log::info( 'הזמנת וולט נוצרה בווקומרס', array( 'wc_order_id' => $order_id, 'wolt_order_id' => $wolt_order_id ) );
+			BMagniv_Wolt_Log::info( 'הזמנת וולט נוצרה בווקומרס עם הפחתת מלאי', array(
+				'wc_order_id'  => $order_id,
+				'wolt_order_id' => $wolt_order_id,
+			) );
 			return true;
 		} catch ( Exception $e ) {
 			BMagniv_Wolt_Log::exception( $e, array( 'wolt_order_id' => $wolt_order_id, 'venue' => $venue_id, 'context' => 'create_wc_order_from_wolt' ) );
@@ -251,6 +263,11 @@ class BMagniv_Wolt_Orders {
 			return;
 		}
 
+		BMagniv_Wolt_Log::info( 'מוסיף פריטים להזמנה מוולט', array(
+			'wc_order_id' => $order->get_id(),
+			'item_count'  => count( $order_data['items'] ),
+		) );
+
 		foreach ( $order_data['items'] as $item_data ) {
 			// Try to find product by pos_id, sku, or gtin
 			$product_id = self::find_product_by_wolt_id( $item_data );
@@ -265,7 +282,23 @@ class BMagniv_Wolt_Orders {
 				$product = wc_get_product( $product_id );
 				$item_id = $order->add_product( $product, $qty );
 				$item = $order->get_item( $item_id );
+
+				BMagniv_Wolt_Log::info ( 'פריט שויך למוצר בווקומרס', array(
+					'wc_order_id' => $order->get_id(),
+					'product_id'  => $product_id,
+					'product_name'=> $product->get_name(),
+					'sku'         => $item_data['sku'] ?? '',
+					'qty'         => $qty,
+				) );
 			} else {
+				BMagniv_Wolt_Log::warning( 'פריט לא שויך למוצר בווקומרס - יתווסף כשורה מותאמת אישית', array(
+					'wc_order_id' => $order->get_id(),
+					'item_name'   => $name,
+					'sku'         => $item_data['sku'] ?? '',
+					'pos_id'      => $item_data['pos_id'] ?? '',
+					'gtin'        => $item_data['gtin'] ?? '',
+					'qty'         => $qty,
+				) );
 				// Add as custom line item
 				$item = new WC_Order_Item_Product();
 				$item->set_name( $name );

@@ -38,7 +38,7 @@ class BMagniv_Wolt_Log {
 			BMagniv_Wolt_Config::protect_log_file();
 			$protected = true;
 		}
-		
+
 		$file = BMagniv_Wolt_Config::log_file_path();
 		$line = sprintf(
 			'[%s] %s: %s %s' . PHP_EOL,
@@ -47,7 +47,51 @@ class BMagniv_Wolt_Log {
 			$message,
 			$context ? ' | ' . wp_json_encode( $context, JSON_UNESCAPED_UNICODE ) : ''
 		);
+
+		// Log rotation: if file exceeds 10 MB, trim oldest lines to keep under limit.
+		$max_size = 10 * 1024 * 1024; // 10 MB
+		if ( file_exists( $file ) && filesize( $file ) >= $max_size ) {
+			self::rotate_log_file( $file, $max_size );
+		}
+
 		@file_put_contents( $file, $line, FILE_APPEND | LOCK_EX );
+	}
+
+	/**
+	 * Trim oldest lines from the log file so its size stays under $max_size.
+	 * Reads the file, keeps newest lines that fit, writes back atomically.
+	 *
+	 * @param string $file   Log file path.
+	 * @param int    $max_size Max size in bytes.
+	 */
+	private static function rotate_log_file( $file, $max_size ) {
+		$content = @file_get_contents( $file );
+		if ( false === $content || '' === $content ) {
+			return;
+		}
+
+		$lines = explode( PHP_EOL, $content );
+		// Remove empty trailing line from final EOL
+		if ( '' === end( $lines ) ) {
+			array_pop( $lines );
+		}
+
+		// Keep newest lines until we're under the max size.
+		$kept   = array();
+		$size   = 0;
+		for ( $i = count( $lines ) - 1; $i >= 0; $i-- ) {
+			$line_len = strlen( $lines[ $i ] ) + strlen( PHP_EOL );
+			if ( $size + $line_len > $max_size * 0.9 ) { // keep some headroom
+				break;
+			}
+			array_unshift( $kept, $lines[ $i ] );
+			$size += $line_len;
+		}
+
+		$tmp = $file . '.tmp';
+		@file_put_contents( $tmp, implode( PHP_EOL, $kept ) . PHP_EOL, LOCK_EX );
+		@rename( $tmp, $file );
+		@unlink( $tmp );
 	}
 
 	public static function info( $m, $c = array() ) {
