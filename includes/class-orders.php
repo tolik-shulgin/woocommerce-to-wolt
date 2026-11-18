@@ -488,4 +488,165 @@ class BMagniv_Wolt_Orders {
 
 		return true;
 	}
+
+	/**
+	 * Reconcile Wolt orders: find WC orders created from Wolt that may not have
+	 * had stock deducted (webhook missed or failed), fetch each order from Wolt
+	 * via GET /v2/orders/{orderId}, get item SKU + qty, find the WC product and
+	 * decrease stock.
+	 *
+	 * Wolt has no order-listing API (only GET by ID), so reconciliation works on
+	 * orders we already know about — WC orders with _wolt_order_id meta.
+	 *
+	 * @return array Summary: venues, orders_checked, orders_deducted, errors
+	 */
+	public static function reconcile_orders() {
+		global $wpdb;
+
+		$result = array(
+			'venues'            => 0,
+			'orders_checked'    => 0,
+			'orders_deducted'   => 0,
+			'orders_skipped'    => 0,
+			'errors'            => 0,
+			'deducted_details'  => array(),
+		);
+
+		$venues = BMagniv_Wolt_Store::venues( true );
+		if ( ! $venues ) {
+			return $result;
+		}
+		$result['venues'] = count( $venues );
+
+		foreach ( $venues as $venue ) {
+			$venue_id = $venue->wolt_venue_id;
+
+			// Find WC orders for this venue that have a Wolt order ID but
+			// haven't been marked as stock-deducted yet.
+			$orders = wc_get_orders( array(
+				'meta_query' => array(
+					'relation' => 'AND',
+					array(
+						'key'     => '_wolt_venue_id',
+						'value'   => $venue_id,
+					),
+					array(
+						'key'     => '_wolt_order_id',
+						'value'   => '',
+						'compare' => '!=',
+					),
+					array(
+						'key'     => '_wolt_stock_deducted',
+						'value'   => 'yes',
+						'compare' => '!=',
+					),
+				),
+				'status'    => array( 'wc-pending', 'wc-processing', 'wc-on-hold' ),
+				'limit'     => 50,
+				'return'    => 'ids',
+			) );
+
+			if ( empty( $orders ) ) {
+				continue;
+			}
+
+			$result['orders_checked'] += count( $orders );
+
+			foreach ( $orders as $wc_order_id ) {
+				try {
+					$order = wc_get_order( $wc_order_id );
+					if ( ! $order ) {
+						continue;
+					}
+
+					$wolt_order_id = $order->get_meta( '_wolt_order_id' );
+					if ( empty( $wolt_order_id ) ) {
+						continue;
+					}
+
+					// Fetch full order from Wolt
+					$order_data = self::fetch_wolt_order( $wolt_order_id, $venue_id );
+					if ( ! $order_data ) {
+						$result['errors']++;
+						continue;
+					}
+
+					$items = isset( $order_data['items'] ) ? $order_data['items'] : array();
+					if ( empty( $items ) ) {
+						// No items to deduct; mark as processed to avoid re-checking
+						update_post_meta( $wc_order_id, '_wolt_stock_deducted', 'yes' );
+						$result['orders_skipped']++;
+						continue;
+					}
+
+					$deducted_any = false;
+
+					foreach ( $items as $item_data ) {
+						// Get SKU from Wolt order item
+						$sku = isset( $item_data['sku'] ) ? $item_data['sku'] : '';
+						if ( empty( $sku ) ) {
+							continue;
+						}
+
+						$qty = isset( $item_data['count'] ) ? (int) $item_data['count'] : 1;
+						if ( $qty <= 0 ) {
+							continue;
+						}
+
+						// Find WC product by SKU
+						$product_id = wc_get_product_id_by_sku( $sku );
+						if ( ! $product_id ) {
+							BMagniv_Wolt_Log::warning( 'מוצר לא נמצא בווקומרס לפי SKU בהזנת וולט', array(
+								'wolt_order_id' => $wolt_order_id,
+								'wc_order_id'   => $wc_order_id,
+								'sku'           => $sku,
+							) );
+							continue;
+						}
+
+						$product = wc_get_product( $product_id );
+						if ( ! $product || ! $product->managing_stock() ) {
+							continue;
+						}
+
+						// Reduce stock on the WC product
+						$product->reduce_stock( $qty );
+						$product->save();
+
+						$deducted_any = true;
+						$result['deducted_details'][] = array(
+							'wolt_order_id' => $wolt_order_id,
+							'wc_order_id'   => $wc_order_id,
+							'product_id'    => $product_id,
+							'sku'           => $sku,
+							'qty'           => $qty,
+						);
+
+						BMagniv_Wolt_Log::info( 'מלאי הופחת בהזנת וולט (פיוס)', array(
+							'wolt_order_id' => $wolt_order_id,
+							'wc_order_id'   => $wc_order_id,
+							'product_id'    => $product_id,
+							'sku'           => $sku,
+							'qty'           => $qty,
+						) );
+					}
+
+					if ( $deducted_any ) {
+						$result['orders_deducted']++;
+					} else {
+						$result['orders_skipped']++;
+					}
+
+					// Mark as processed so we don't re-check this order
+					update_post_meta( $wc_order_id, '_wolt_stock_deducted', 'yes' );
+
+				} catch ( Exception $e ) {
+					BMagniv_Wolt_Log::exception( $e, array( 'wc_order_id' => $wc_order_id, 'context' => 'reconcile_orders' ) );
+					$result['errors']++;
+				}
+			}
+		}
+
+		return $result;
+	}
 }

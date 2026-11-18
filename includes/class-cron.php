@@ -11,16 +11,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class BMagniv_Wolt_Cron {
 
-	const HOOK           = 'bmagniv_wolt_daily';
-	const BATCH_HOOK     = 'bmagniv_wolt_batch_sync';
-	const BATCH_SCHEDULE = 'bmagniv_wolt_10min';
-	const INBOX_HOOK     = 'bmagniv_wolt_process_inbox_cron';
-	const INBOX_SCHEDULE = 'bmagniv_wolt_1min';
+	const HOOK                = 'bmagniv_wolt_daily';
+	const BATCH_HOOK          = 'bmagniv_wolt_batch_sync';
+	const BATCH_SCHEDULE      = 'bmagniv_wolt_10min';
+	const INBOX_HOOK          = 'bmagniv_wolt_process_inbox_cron';
+	const INBOX_SCHEDULE      = 'bmagniv_wolt_1min';
+	const ORDER_RECONCILE_HOOK     = 'bmagniv_wolt_order_reconcile';
+	const ORDER_RECONCILE_SCHEDULE = 'bmagniv_wolt_15min';
 
 	public static function init() {
-		add_action( self::HOOK,       array( __CLASS__, 'run' ) );
-		add_action( self::BATCH_HOOK, array( __CLASS__, 'run_batch' ) );
-		add_action( self::INBOX_HOOK, array( __CLASS__, 'run_inbox' ) );
+		add_action( self::HOOK,                array( __CLASS__, 'run' ) );
+		add_action( self::BATCH_HOOK,          array( __CLASS__, 'run_batch' ) );
+		add_action( self::INBOX_HOOK,          array( __CLASS__, 'run_inbox' ) );
+		add_action( self::ORDER_RECONCILE_HOOK, array( __CLASS__, 'run_order_reconcile' ) );
 	}
 
 	public static function schedule() {
@@ -33,16 +36,23 @@ class BMagniv_Wolt_Cron {
 		if ( ! wp_next_scheduled( self::INBOX_HOOK ) ) {
 			wp_schedule_event( time() + 30, self::INBOX_SCHEDULE, self::INBOX_HOOK );
 		}
+		if ( ! wp_next_scheduled( self::ORDER_RECONCILE_HOOK ) ) {
+			wp_schedule_event( time() + 60, self::ORDER_RECONCILE_SCHEDULE, self::ORDER_RECONCILE_HOOK );
+		}
 	}
 
 	public static function unschedule() {
 		wp_clear_scheduled_hook( self::HOOK );
 		wp_clear_scheduled_hook( self::BATCH_HOOK );
 		wp_clear_scheduled_hook( self::INBOX_HOOK );
+		wp_clear_scheduled_hook( self::ORDER_RECONCILE_HOOK );
 	}
 
 	/** Returns array venue_id => result. */
 	public static function run( $force_all = false ) {
+		$start = microtime( true );
+		BMagniv_Wolt_Log::info( 'Cron התחיל: dayily_token_refresh', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
+
 		$out = array();
 		foreach ( BMagniv_Wolt_Store::venues( true ) as $v ) {
 			$last = $v->refreshed_at ? strtotime( $v->refreshed_at . ' UTC' ) : 0;
@@ -58,15 +68,48 @@ class BMagniv_Wolt_Cron {
 			}
 		}
 		update_option( 'bmagniv_wolt_last_cron', time(), false );
+
+		$end   = microtime( true );
+		$dur   = round( ( $end - $start ) * 1000 );
+		BMagniv_Wolt_Log::info( 'Cron הסתיים: dayily_token_refresh', array( 'ended_at' => gmdate( 'Y-m-d H:i:s', $end ), 'duration_ms' => $dur ) );
 		return $out;
 	}
 
 	public static function run_batch() {
+		$start = microtime( true );
+		BMagniv_Wolt_Log::info( 'Cron התחיל: batch_sync_products', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
+
 		do_action( 'bmagniv_wolt_batch_sync' );
+
+		$end   = microtime( true );
+		$dur   = round( ( $end - $start ) * 1000 );
+		BMagniv_Wolt_Log::info( 'Cron הסתיים: batch_sync_products', array( 'ended_at' => gmdate( 'Y-m-d H:i:s', $end ), 'duration_ms' => $dur ) );
 	}
 
 	public static function run_inbox() {
+		$start = microtime( true );
+		BMagniv_Wolt_Log::info( 'Cron התחיל: process_inbox', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
+
 		do_action( 'bmagniv_wolt_process_inbox' );
+
+		$end   = microtime( true );
+		$dur   = round( ( $end - $start ) * 1000 );
+		BMagniv_Wolt_Log::info( 'Cron הסתיים: process_inbox', array( 'ended_at' => gmdate( 'Y-m-d H:i:s', $end ), 'duration_ms' => $dur ) );
+	}
+
+	public static function run_order_reconcile() {
+		$start = microtime( true );
+		BMagniv_Wolt_Log::info( 'Cron התחיל: reconcile_wolt_orders', array( 'started_at' => gmdate( 'Y-m-d H:i:s', $start ) ) );
+
+		$result = BMagniv_Wolt_Orders::reconcile_orders();
+
+		$end   = microtime( true );
+		$dur   = round( ( $end - $start ) * 1000 );
+		BMagniv_Wolt_Log::info( 'Cron הסתיים: reconcile_wolt_orders', array(
+			'ended_at'    => gmdate( 'Y-m-d H:i:s', $end ),
+			'duration_ms' => $dur,
+			'result'      => $result,
+		) );
 	}
 }
 
@@ -79,6 +122,10 @@ add_filter( 'cron_schedules', function ( $schedules ) {
 	$schedules['bmagniv_wolt_1min'] = array(
 		'interval' => 1 * MINUTE_IN_SECONDS,
 		'display'  => 'כל דקה',
+	);
+	$schedules['bmagniv_wolt_15min'] = array(
+		'interval' => 15 * MINUTE_IN_SECONDS,
+		'display'  => 'כל 15 דקות',
 	);
 	return $schedules;
 } );

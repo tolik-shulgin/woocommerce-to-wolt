@@ -1,5 +1,25 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.6 (2026-11-18)
+
+### Order reconciliation cron + cron start/end logging
+
+- **New cron: order reconciliation** (`bmagniv_wolt_order_reconcile`, every 15 minutes).
+  - Finds WC orders created from Wolt (`_wolt_order_id` meta) that haven't been
+    marked as stock-deducted yet (webhook may have been missed or failed).
+  - For each order, fetches full details from Wolt via `GET /v2/orders/{orderId}`,
+    extracts item SKU + ordered qty, finds the matching WC product by SKU, and
+    reduces stock on that product.
+  - Marks each processed order with `_wolt_stock_deducted = 'yes'` to prevent
+    double stock reduction.
+  - Note: Wolt has **no order-listing API** (only `GET` by order ID), so this
+    reconciles orders we already know about from WC — it cannot discover orders
+    we never heard about. Webhooks remain the primary order path.
+- **Cron start/end time logging**: every cron job (daily token refresh, batch
+  sync, inbox processing, order reconciliation) now logs `Cron התחיל: <name>`
+  at start and `Cron הסתיים: <name>` at end with duration in ms, so you can
+  verify crons are running correctly.
+
 ## Version 0.6.5 (2026-11-18)
 
 ### Variable product inventory fix: aggregate stock from variations (class-menu.php)
