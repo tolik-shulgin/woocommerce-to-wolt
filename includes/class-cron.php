@@ -24,6 +24,9 @@ class BMagniv_Wolt_Cron {
 		add_action( self::BATCH_HOOK,          array( __CLASS__, 'run_batch' ) );
 		add_action( self::INBOX_HOOK,          array( __CLASS__, 'run_inbox' ) );
 		add_action( self::ORDER_RECONCILE_HOOK, array( __CLASS__, 'run_order_reconcile' ) );
+		// Ensure cron events are scheduled on every plugin load (not just activation),
+		// so updating the plugin while it's already active still registers new schedules.
+		self::schedule();
 	}
 
 	public static function schedule() {

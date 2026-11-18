@@ -1,5 +1,19 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.6.7 (2026-11-18)
+
+### Cron scheduling fix: register schedules on every plugin load
+
+- **Root cause**: `schedule()` was only called via `register_activation_hook`, so
+  updating the plugin while already active never registered the new
+  `bmagniv_wolt_order_reconcile` cron event — the order reconciliation cron
+  never ran.
+- **Fix**: `schedule()` is now called from `init()` on every plugin load, so
+  new cron schedules are registered immediately after an update.
+- Reminder: WordPress cron is triggered by page loads, not a real server timer.
+  If you use `DISABLE_WP_CRON`, configure a real server cron to call
+  `wp-cron.php` regularly (or use `wp bmagniv-wolt refresh` for token refresh).
+
 ## Version 0.6.6 (2026-11-18)
 
 ### Order reconciliation cron + cron start/end logging
