@@ -1,5 +1,24 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.7.0 (2026-11-22)
+
+### Webhook signature diagnostics + order queue logging
+
+- **Webhook signature debug logging**: `verify_signature()` now logs when the
+  Wolt-SIGNATURE header or webhook secret is missing, and logs the received vs
+  computed signature prefixes (secret first/last 4 chars only - never the full
+  secret) when verification fails, so webhook 401 rejections are diagnosable.
+- **Inbox stored logging**: `receive()` now logs when a new notification is
+  stored in `bmagniv_wolt_inbox` (and when duplicates are skipped), so you can
+  confirm Wolt notifications are reaching WordPress.
+- **Inbox queue logging**: `process_inbox()` now logs the count of unprocessed
+  notifications in the queue (or that the queue is empty).
+- **Order creation hints**: dry-run notifications now include a hint to enable
+  "מצב ייצור - הזמנות"; order creation and Wolt order fetch failures are
+  logged explicitly.
+- **Order item match logging**: `add_order_items()` now includes `match_by`
+  (found/not_found) per item so unmatched Wolt order line items are visible.
+
 ## Version 0.6.9 (2026-11-18)
 
 ### Log rotation (max 10 MB) + order sync debug logging

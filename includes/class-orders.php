@@ -42,8 +42,17 @@ class BMagniv_Wolt_Orders {
 		) );
 
 		if ( ! $rows ) {
+			BMagniv_Wolt_Log::debug( 'תור התראות ריק - אין התראות לא מעובדות לעיבוד', array(
+				'table' => $table,
+				'limit' => $limit,
+			) );
 			return;
 		}
+
+		BMagniv_Wolt_Log::info( 'נמצאו התראות לא מעובדות בתור', array(
+			'count' => count( $rows ),
+			'limit' => $limit,
+		) );
 
 		foreach ( $rows as $row ) {
 			try {
@@ -72,12 +81,13 @@ class BMagniv_Wolt_Orders {
 
 		if ( ! $is_production ) {
 			// In test mode, just log and mark as processed
-			BMagniv_Wolt_Log::info( '[DRY RUN] התראה התקבלה (לא מעובד במצב בדיקה)', array(
+			BMagniv_Wolt_Log::info( '[DRY RUN] התראה התקבלה (לא מעובד במצב בדיקה - הזמנות לא ייווצרו)', array(
 				'notification_id' => $row->notification_id,
 				'type' => $row->type,
 				'wolt_order_id' => $row->wolt_order_id,
 				'wolt_venue_id' => $row->wolt_venue_id,
 				'order_status' => $row->order_status,
+				'hint' => 'הפעל "מצב ייצור - הזמנות" בהגדרות התוסף כדי ליצור הזמנות בווקומרס',
 			) );
 			return true;
 		}
@@ -121,6 +131,11 @@ class BMagniv_Wolt_Orders {
 
 		// For new orders (CREATED/ACKNOWLEDGED), create WC order
 		if ( in_array( strtoupper( $status ), array( 'CREATED', 'ACKNOWLEDGED', 'RECEIVED', 'FETCHED' ), true ) ) {
+			BMagniv_Wolt_Log::info( 'סטטוס הזמנה דורש יצירת הזמנה בווקומרס', array(
+				'wolt_order_id' => $order_id,
+				'venue'         => $venue_id,
+				'status'        => $status,
+			) );
 			return self::create_wc_order_from_wolt( $order_id, $venue_id );
 		}
 
@@ -164,6 +179,10 @@ class BMagniv_Wolt_Orders {
 			// Fetch full order details from Wolt
 			$order_data = self::fetch_wolt_order( $wolt_order_id, $venue_id );
 			if ( ! $order_data ) {
+				BMagniv_Wolt_Log::error( 'לא ניתן להביא פרטי הזמנה מוולט - יצירת הזמנה בווקומרס בוטלה', array(
+					'wolt_order_id' => $wolt_order_id,
+					'venue'         => $venue_id,
+				) );
 				return false;
 			}
 
@@ -273,6 +292,7 @@ class BMagniv_Wolt_Orders {
 			$product_id = self::find_product_by_wolt_id( $item_data );
 
 			$name = $item_data['name'] ?? 'מוצר מוולט';
+			$matched_by = $product_id ? 'found' : 'not_found';
 			$qty  = isset( $item_data['count'] ) ? (int) $item_data['count'] : 1;
 
 			// Price in minor units -> major units
@@ -298,6 +318,7 @@ class BMagniv_Wolt_Orders {
 					'pos_id'      => $item_data['pos_id'] ?? '',
 					'gtin'        => $item_data['gtin'] ?? '',
 					'qty'         => $qty,
+					'match_by'    => $matched_by,
 				) );
 				// Add as custom line item
 				$item = new WC_Order_Item_Product();
