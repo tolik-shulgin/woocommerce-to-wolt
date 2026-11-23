@@ -46,11 +46,28 @@ class BMagniv_Wolt_Admin {
 		add_action( 'admin_post_bmagniv_wolt_clear_log', array( __CLASS__, 'action_clear_log' ) );
 
 		// Wolt order badge (Super-Pharm style, based on _wolt_order_id meta)
+		add_action( 'admin_head', array( __CLASS__, 'bm_wolt_badge_css' ) );
 		add_action( 'manage_shop_order_posts_custom_column', array( __CLASS__, 'bm_wolt_order_column' ), 20, 2 );
 		add_action( 'manage_woocommerce_page_wc-orders_custom_column', array( __CLASS__, 'bm_wolt_order_column_hpos' ), 20, 2 );
 		add_action( 'woocommerce_admin_order_data_after_order_details', array( __CLASS__, 'bm_wolt_order_details_badge' ) );
 		add_filter( 'views_edit-shop_order', array( __CLASS__, 'bm_wolt_order_views' ) );
 		add_action( 'pre_get_posts', array( __CLASS__, 'bm_wolt_order_pre_get_posts' ) );
+	}
+
+	/**
+	 * Output CSS for the Wolt order badge (light blue #54bce1).
+	 */
+	public static function bm_wolt_badge_css() {
+		echo '<style>
+.bm-wolt-badge{display:inline-flex;align-items:center;gap:5px;background:#54bce1;color:#000;font-size:11px;font-weight:700;line-height:1;padding:3px 9px 3px 4px;border-radius:999px;margin:0 6px;vertical-align:middle;white-space:nowrap}
+.bm-wolt-badge.done{background:#fff;color:#54bce1;box-shadow:inset 0 0 0 1.5px #54bce1}
+.bm-wolt-badge.off{background:#f3f4f6;color:#9ca3af;box-shadow:inset 0 0 0 1.5px #d1d5db}
+.bm-wolt-ic{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;font-style:normal;font-size:10px;font-weight:900}
+.bm-wolt-ic.ok{background:#54bce1;color:#000}
+.bm-wolt-ic.x{background:#9ca3af;color:#fff}
+.bm-wolt-ic.wait{background:#fff;color:#54bce1;font-size:16px}
+.bm-wolt-warn{display:inline-block;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;margin:0 2px;vertical-align:middle;white-space:nowrap}
+</style>';
 	}
 
 	public static function menu() {

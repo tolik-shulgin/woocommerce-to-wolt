@@ -449,44 +449,79 @@ class BMagniv_Wolt_Orders {
 	 * @return int|null
 	 */
 	private static function find_product_by_wolt_id( $item_data ) {
+		$sku   = isset( $item_data['sku'] ) ? $item_data['sku'] : '';
+		$pos   = isset( $item_data['pos_id'] ) ? $item_data['pos_id'] : '';
+		$gtin  = isset( $item_data['gtin'] ) ? $item_data['gtin'] : '';
+
+		BMagniv_Wolt_Log::debug( '[DEBUG] find_product_by_wolt_id attempting lookups', array(
+			'sku'   => $sku,
+			'pos_id'=> $pos,
+			'gtin'  => $gtin,
+		) );
+
 		// Try pos_id first (matches external_data from menu push)
-		if ( ! empty( $item_data['pos_id'] ) ) {
-			$orders = wc_get_orders( array(
-				'meta_key'   => '_wolt_pos_id',
-				'meta_value' => $item_data['pos_id'],
-				'limit'      => 1,
-				'return'     => 'ids',
-			) );
-			// We need to find product by meta, not order
+		if ( ! empty( $pos ) ) {
 			$products = wc_get_products( array(
 				'meta_key'   => '_wolt_pos_id',
-				'meta_value' => $item_data['pos_id'],
+				'meta_value' => $pos,
 				'limit'      => 1,
 			) );
 			if ( $products ) {
-				return $products[0]->get_id();
+				$pid = $products[0]->get_id();
+				BMagniv_Wolt_Log::debug( '[DEBUG] find_product_by_wolt_id matched by pos_id', array(
+					'pos_id'   => $pos,
+					'product_id' => $pid,
+				) );
+				return $pid;
 			}
 		}
 
 		// Try SKU (matches external_data from menu push)
-		if ( ! empty( $item_data['sku'] ) ) {
-			$product_id = wc_get_product_id_by_sku( $item_data['sku'] );
+		if ( ! empty( $sku ) ) {
+			$product_id = wc_get_product_id_by_sku( $sku );
 			if ( $product_id ) {
+				BMagniv_Wolt_Log::debug( '[DEBUG] find_product_by_wolt_id matched by SKU', array(
+					'sku'        => $sku,
+					'product_id' => $product_id,
+				) );
 				return $product_id;
 			}
 		}
 
+		// Try direct WC product ID lookup - Wolt may send the product post ID as 'sku'
+		if ( ! empty( $sku ) && is_numeric( $sku ) ) {
+			$product = wc_get_product( (int) $sku );
+			if ( $product ) {
+				BMagniv_Wolt_Log::debug( '[DEBUG] find_product_by_wolt_id matched by direct WC product ID', array(
+					'sku_as_id'  => $sku,
+					'product_id' => (int) $sku,
+				) );
+				return (int) $sku;
+			}
+		}
+
 		// Try GTIN
-		if ( ! empty( $item_data['gtin'] ) ) {
+		if ( ! empty( $gtin ) ) {
 			$products = wc_get_products( array(
 				'meta_key'   => '_gtin',
-				'meta_value' => $item_data['gtin'],
+				'meta_value' => $gtin,
 				'limit'      => 1,
 			) );
 			if ( $products ) {
-				return $products[0]->get_id();
+				$pid = $products[0]->get_id();
+				BMagniv_Wolt_Log::debug( '[DEBUG] find_product_by_wolt_id matched by GTIN', array(
+					'gtin'       => $gtin,
+					'product_id' => $pid,
+				) );
+				return $pid;
 			}
 		}
+
+		BMagniv_Wolt_Log::warning( 'פריט לא שויך למוצר בווקומרס - כל אפשרויות הזיהוי נכשלו', array(
+			'sku'   => $sku,
+			'pos_id'=> $pos,
+			'gtin'  => $gtin,
+		) );
 
 		return null;
 	}

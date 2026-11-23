@@ -1,5 +1,18 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.8.1 (2026-11-23)
+
+### Fix: stock not reduced for Wolt orders (variable product lookup)
+
+- **Root cause**: Wolt sends the WC product post ID as the item `sku` (e.g. `117338`), but
+  `find_product_by_wolt_id()` only looked up by `pos_id`, `sku` (via `wc_get_product_id_by_sku()`),
+  and `gtin` — never by direct WC product ID. So the product was never found and stock was never reduced.
+- **Fix**: Added a direct WC product ID lookup in `find_product_by_wolt_id()` — when the `sku` is numeric,
+  it now tries `wc_get_product( (int) $sku )` as a fallback. Added detailed debug logging at every lookup step
+  (pos_id, SKU, direct ID, GTIN) so the matching path is visible in the log.
+- **Wolt badge CSS**: added `admin_head` output with light blue (#54bce1) badge styling for Wolt orders,
+  matching the Super-Pharm badge style but in Wolt colors.
+
 ## Version 0.8.0 (2026-11-23)
 
 ### Variable product stock reduction + Wolt order badge
