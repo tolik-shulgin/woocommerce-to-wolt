@@ -44,6 +44,13 @@ class BMagniv_Wolt_Admin {
 		add_action( 'admin_post_bmagniv_wolt_create_export', array( __CLASS__, 'action_create_export' ) );
 		add_action( 'admin_post_bmagniv_wolt_download_export', array( __CLASS__, 'action_download_export' ) );
 		add_action( 'admin_post_bmagniv_wolt_clear_log', array( __CLASS__, 'action_clear_log' ) );
+
+		// Wolt order badge (Super-Pharm style, based on _wolt_order_id meta)
+		add_action( 'manage_shop_order_posts_custom_column', array( __CLASS__, 'bm_wolt_order_column' ), 20, 2 );
+		add_action( 'manage_woocommerce_page_wc-orders_custom_column', array( __CLASS__, 'bm_wolt_order_column_hpos' ), 20, 2 );
+		add_action( 'woocommerce_admin_order_data_after_order_details', array( __CLASS__, 'bm_wolt_order_details_badge' ) );
+		add_filter( 'views_edit-shop_order', array( __CLASS__, 'bm_wolt_order_views' ) );
+		add_action( 'pre_get_posts', array( __CLASS__, 'bm_wolt_order_pre_get_posts' ) );
 	}
 
 	public static function menu() {
@@ -735,5 +742,105 @@ class BMagniv_Wolt_Admin {
 		wp_nonce_field( $action );
 		printf( '<input type="hidden" name="action" value="%s"><input type="hidden" name="venue" value="%s">', esc_attr( $action ), esc_attr( $venue ) );
 		printf( '<button class="button button-small">%s</button></form>', esc_html( $label ) );
+	}
+
+	// ------------------------------------------------------------------
+	// Wolt order badge (Super-Pharm style, based on _wolt_order_id meta)
+	// ------------------------------------------------------------------
+
+	/**
+	 * Check if an order is a Wolt order (has _wolt_order_id meta).
+	 */
+	public static function bm_wolt_is( $order ) {
+		if ( is_numeric( $order ) ) {
+			$order = wc_get_order( $order );
+		}
+		return $order && $order->get_meta( '_wolt_order_id', true ) !== '';
+	}
+
+	/**
+	 * Generate the Wolt badge HTML for an order.
+	 */
+	public static function bm_wolt_badge( $order = null ) {
+		$st    = $order ? $order->get_status() : '';
+		$ic    = '';
+		$cls   = '';
+
+		if ( $st === 'completed' ) {
+			$ic = '<i class="bm-wolt-ic ok" title="הושלם">✓</i>';
+			$cls = ' done';
+		} elseif ( in_array( $st, array( 'cancelled', 'refunded', 'failed' ), true ) ) {
+			$ic = '<i class="bm-wolt-ic x" title="בוטל">✕</i>';
+			$cls = ' off';
+		} elseif ( $order ) {
+			$ic = '<i class="bm-wolt-ic wait" title="פתוחה">•</i>';
+		}
+
+		$warn = '';
+		if ( $order && (float) $order->get_total() == 0.0 && count( $order->get_items() ) > 0 ) {
+			$warn = '<span class="bm-wolt-warn" title="סכום ההזמנה 0, אבל יש בה מוצרים">⚠️ סכום 0</span>';
+		}
+
+		return '<span class="bm-wolt-badge' . $cls . '">' . $ic . 'וולט</span>' . $warn;
+	}
+
+	/**
+	 * Orders list column (legacy WP list table).
+	 */
+	public static function bm_wolt_order_column( $col, $id ) {
+		if ( $col !== 'order_number' ) {
+			return;
+		}
+		$order = is_object( $id ) ? $id : wc_get_order( $id );
+		if ( self::bm_wolt_is( $order ) ) {
+			echo self::bm_wolt_badge( $order );
+		}
+	}
+
+	/**
+	 * Orders list column (HPOS).
+	 */
+	public static function bm_wolt_order_column_hpos( $col, $order ) {
+		if ( $col !== 'order_number' ) {
+			return;
+		}
+		if ( self::bm_wolt_is( $order ) ) {
+			echo self::bm_wolt_badge( $order );
+		}
+	}
+
+	/**
+	 * Order edit page heading.
+	 */
+	public static function bm_wolt_order_details_badge( $order ) {
+		if ( ! self::bm_wolt_is( $order ) ) {
+			return;
+		}
+		echo '<p style="margin-top:12px">' . self::bm_wolt_badge( $order ) . ' מספר הזמנה בוולט: <b>' . esc_html( $order->get_meta( '_wolt_order_id', true ) ) . '</b></p>';
+	}
+
+	/**
+	 * Quick filter link: all Wolt orders, any status.
+	 */
+	public static function bm_wolt_order_views( $views ) {
+		$url = add_query_arg( array( 'post_type' => 'shop_order', 'bm_wolt' => 1 ), admin_url( 'edit.php' ) );
+		$views['bm_wolt'] = '<a href="' . esc_url( $url ) . '"' . ( ! empty( $_GET['bm_wolt'] ) ? ' class="current"' : '' ) . '>🧡 כל הזמנות וולט</a>';
+		return $views;
+	}
+
+	/**
+	 * pre_get_posts filter for the Wolt quick filter.
+	 */
+	public static function bm_wolt_order_pre_get_posts( $q ) {
+		if ( ! is_admin() || ! $q->is_main_query() || empty( $_GET['bm_wolt'] ) ) {
+			return;
+		}
+		if ( $q->get( 'post_type' ) !== 'shop_order' ) {
+			return;
+		}
+		$q->set( 'post_status', 'any' );
+		$mq = (array) $q->get( 'meta_query' );
+		$mq[] = array( 'key' => '_wolt_order_id', 'compare' => 'EXISTS' );
+		$q->set( 'meta_query', $mq );
 	}
 }

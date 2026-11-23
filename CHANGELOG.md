@@ -1,5 +1,29 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.8.0 (2026-11-23)
+
+### Variable product stock reduction + Wolt order badge
+
+- **Variable product stock reduction**: when a Wolt order contains a variable
+  product (Wolt sends the parent WC product ID as SKU), stock is now reduced
+  from the variation with the highest available stock quantity, instead of
+  relying on `wc_reduce_stock_levels()` which cannot determine the correct
+  variation. Simple products continue to have stock reduced directly.
+  - Added `BMagniv_Wolt_Orders::reduce_wolt_order_stock()` - iterates Wolt
+    order items, finds the matching WC product, and reduces stock per item.
+    Variable products: finds the variation managing stock with the highest qty
+    and reduces stock from it. Simple products: reduces stock directly.
+  - Replaced `wc_reduce_stock_levels()` call in `create_wc_order_from_wolt()`
+    with the new method.
+- **Wolt order badge**: integrated "Super-Pharm" style badge for Wolt orders
+  (based on `_wolt_order_id` meta, same concept as `_mirakl_order_id`).
+  - Badge appears on the WooCommerce orders list (legacy + HPOS) and on the
+    order edit page, showing order status (completed/cancelled/open) and a
+    zero-amount warning when applicable.
+  - Added quick filter "כל הזמנות וולט" (all Wolt orders) on the orders list.
+  - Added `bm_wolt_is()`, `bm_wolt_badge()`, and related admin display methods
+    in `class-admin.php`.
+
 ## Version 0.7.0 (2026-11-22)
 
 ### Webhook signature diagnostics + order queue logging

@@ -208,8 +208,10 @@ class BMagniv_Wolt_Orders {
 			// Set order total with proper tax handling
 			self::set_order_total( $order, $order_data );
 
-			// Reduce stock levels for this order
-			wc_reduce_stock_levels( $order_id );
+			// Reduce stock levels for this order.
+			// For variable products, reduce stock from the variation with the
+			// highest available stock (Wolt only sends the parent product ID).
+			self::reduce_wolt_order_stock( $order, $order_data );
 
 			BMagniv_Wolt_Log::info( 'מלאי הופחת למוצרים בהזמנה', array(
 				'wc_order_id'  => $order_id,
@@ -338,6 +340,104 @@ class BMagniv_Wolt_Orders {
 			}
 			if ( isset( $item_data['gtin'] ) ) {
 				$item->add_meta_data( '_wolt_gtin', $item_data['gtin'], true );
+			}
+		}
+	}
+
+	/**
+	 * Reduce stock for a Wolt order.
+	 *
+	 * For simple products: reduces stock directly from the product.
+	 * For variable products: Wolt only sends the parent product ID (as SKU), so
+	 * we find all variations that manage stock and reduce stock from the one
+	 * with the highest available stock quantity.
+	 *
+	 * @param WC_Order $order
+	 * @param array    $order_data Full Wolt order data (contains 'items').
+	 */
+	private static function reduce_wolt_order_stock( $order, $order_data ) {
+		if ( empty( $order_data['items'] ) ) {
+			return;
+		}
+
+		foreach ( $order_data['items'] as $item_data ) {
+			$qty = isset( $item_data['count'] ) ? (int) $item_data['count'] : 1;
+			if ( $qty <= 0 ) {
+				continue;
+			}
+
+			$product_id = self::find_product_by_wolt_id( $item_data );
+			if ( ! $product_id ) {
+				BMagniv_Wolt_Log::warning( 'מלאי לא הופחת - מוצר לא נמצא בווקומרס', array(
+					'wc_order_id' => $order->get_id(),
+					'sku'         => $item_data['sku'] ?? '',
+					'pos_id'      => $item_data['pos_id'] ?? '',
+					'gtin'        => $item_data['gtin'] ?? '',
+					'qty'         => $qty,
+				) );
+				continue;
+			}
+
+			$product = wc_get_product( $product_id );
+			if ( ! $product ) {
+				continue;
+			}
+
+			if ( $product->is_type( 'variable' ) ) {
+				// Variable product: find the variation with the highest stock
+				// and reduce stock from that variation.
+				$variations = $product->get_available_variations();
+				$best_variation_id = null;
+				$best_stock = -1;
+
+				foreach ( $variations as $variation_data ) {
+					$variation = wc_get_product( $variation_data['variation_id'] );
+					if ( ! $variation || ! $variation->managing_stock() ) {
+						continue;
+					}
+					$stock = $variation->get_stock_quantity();
+					if ( null === $stock ) {
+						continue;
+					}
+					if ( $stock > $best_stock ) {
+						$best_stock = $stock;
+						$best_variation_id = $variation_data['variation_id'];
+					}
+				}
+
+				if ( $best_variation_id ) {
+					$variation = wc_get_product( $best_variation_id );
+					$variation->reduce_stock( $qty );
+					$variation->save();
+					BMagniv_Wolt_Log::info( 'מלאי הופחת משינויה במוצר משתנה (כמות הגבוהה ביותר)', array(
+						'wc_order_id'  => $order->get_id(),
+						'wolt_order_id'=> $order->get_meta( '_wolt_order_id' ),
+						'product_id'   => $product_id,
+						'variation_id' => $best_variation_id,
+						'variation_stock_before' => $best_stock,
+						'qty'          => $qty,
+					) );
+				} else {
+					BMagniv_Wolt_Log::warning( 'מוצר משתנה - לא נמצא שינויה עם ניהול מלאי להורדה ממנו', array(
+						'wc_order_id' => $order->get_id(),
+						'product_id'  => $product_id,
+						'qty'         => $qty,
+					) );
+				}
+			} else {
+				// Simple product: reduce stock directly.
+				if ( $product->managing_stock() ) {
+					$stock_before = $product->get_stock_quantity();
+					$product->reduce_stock( $qty );
+					$product->save();
+					BMagniv_Wolt_Log::info( 'מלאי הופחת ממוצר רגיל', array(
+						'wc_order_id'       => $order->get_id(),
+						'wolt_order_id'     => $order->get_meta( '_wolt_order_id' ),
+						'product_id'        => $product_id,
+						'stock_before'      => $stock_before,
+						'qty'               => $qty,
+					) );
+				}
 			}
 		}
 	}
