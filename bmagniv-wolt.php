@@ -2,19 +2,17 @@
 /**
  * Plugin Name: BMAGNIV Wolt Integration
  * Description: חיבור בין האתר לחנות בי מגניב בוולט. שלב 1: חיבור (SSIO), טוקנים וקבלת התראות. לא נוגע במוצרים, הזמנות או מלאי.
- * Version: 0.8.1
+ * Version: 0.9.0
  * Author: BMAGNIV
  * Requires PHP: 7.4
  * Text Domain: bmagniv-wolt
- *
- * Not related to inc/wolt-shipping.php in the theme (that is a shipping method).
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'BMAGNIV_WOLT_VERSION', '0.8.1' );
+define( 'BMAGNIV_WOLT_VERSION', '0.9.0' );
 define( 'BMAGNIV_WOLT_DB_VERSION', '1' );
 define( 'BMAGNIV_WOLT_FILE', __FILE__ );
 define( 'BMAGNIV_WOLT_DIR', plugin_dir_path( __FILE__ ) );

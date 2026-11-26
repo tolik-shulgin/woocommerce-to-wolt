@@ -1,5 +1,26 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.9.0 (2026-11-26)
+
+### Production readiness: Options API, enabled field, 15-minute cron
+
+- **Wolt API compliance (per Wolt integrations team requirements):**
+  - `PATCH /venues/{venueId}/items` now sends `enabled` instead of `in_stock`
+    (per Wolt spec: `in_stock` is retail-only and problematic; `enabled` controls
+    visibility for restaurant venues).
+  - `PATCH /venues/{venueId}/options/values` added for variable product variations.
+    Each variation is sent as an option value with `external_data`, `enabled` and
+    `price` (minor units). Simple products continue to use the Items API.
+  - All PATCH calls batch items into `data[]` arrays (max 100 per call) to avoid
+    per-item requests and production timeouts.
+- **Cron schedule changed from 10 minutes to 15 minutes** to match Wolt's rate
+  limit (1 request per 15 minutes per venue per operation) and prevent
+  rate-limit blacklisting in production.
+- **Security:** all admin actions verified with `check_admin_referer()` and
+  `current_user_can('manage_options')`; REST webhook protected by HMAC-SHA256
+  signature verification.
+- **Version bump:** 0.8.1 → 0.9.0
+
 ## Version 0.8.1 (2026-11-23)
 
 ### Fix: stock not reduced for Wolt orders (variable product lookup)

@@ -13,7 +13,7 @@ class BMagniv_Wolt_Cron {
 
 	const HOOK                = 'bmagniv_wolt_daily';
 	const BATCH_HOOK          = 'bmagniv_wolt_batch_sync';
-	const BATCH_SCHEDULE      = 'bmagniv_wolt_10min';
+	const BATCH_SCHEDULE      = 'bmagniv_wolt_15min';
 	const INBOX_HOOK          = 'bmagniv_wolt_process_inbox_cron';
 	const INBOX_SCHEDULE      = 'bmagniv_wolt_1min';
 	const ORDER_RECONCILE_HOOK     = 'bmagniv_wolt_order_reconcile';
@@ -147,9 +147,9 @@ class BMagniv_Wolt_Cron {
 
 // Register custom schedules
 add_filter( 'cron_schedules', function ( $schedules ) {
-	$schedules['bmagniv_wolt_10min'] = array(
-		'interval' => 10 * MINUTE_IN_SECONDS,
-		'display'  => 'כל 10 דקות',
+	$schedules['bmagniv_wolt_15min'] = array(
+		'interval' => 15 * MINUTE_IN_SECONDS,
+		'display'  => 'כל 15 דקות',
 	);
 	$schedules['bmagniv_wolt_1min'] = array(
 		'interval' => 1 * MINUTE_IN_SECONDS,

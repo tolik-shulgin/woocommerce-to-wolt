@@ -419,6 +419,8 @@ class BMagniv_Wolt_Menu {
 
 		$price_patches = array();
 		$price_patch_products = array();
+		$option_value_patches = array();
+		$option_value_patch_products = array();
 		$inventory_patches = array();
 		$inventory_patch_products = array();
 		$item_summaries = array(); // full sync path per item, for the final summary log
@@ -430,63 +432,129 @@ class BMagniv_Wolt_Menu {
 					continue; // unresolved - Wolt would silently ignore it
 				}
 
-				$price_minor = BMagniv_Wolt_Helpers::to_minor_units( $detail['wolt_price'] );
-
-				// Build price patch (minor units) - always send price.
-				// Identifier: 'sku' = WordPress product post ID (only one identifier allowed).
-				// 'in_stock' controls visibility (out of stock) per Wolt spec.
-				$price_patches[] = array(
-					'sku'      => $pid,
-					'price'    => $price_minor,
-					'in_stock' => (bool) $detail['in_stock'],
-				);
-				$price_patch_products[] = $pid;
-
-				// Build inventory patch.
-				// Only send inventory for products that actually manage stock.
-				// Wolt: 'inventory' is an optional count that does NOT change visibility
-				// (visibility is governed by 'in_stock' on the items PATCH).
-				// Sending 'inventory: 0' for non-stock-managed products resets
-				// Wolt's manually-set inventory count to 0 - avoid that.
-				if ( $detail['manage_stock'] && null !== $detail['quantity'] ) {
-					$inventory_patch = array(
-						'sku'       => $pid,
-						'inventory' => max( 0, (int) $detail['quantity'] ),
-					);
-					$inventory_patches[] = $inventory_patch;
-					$inventory_patch_products[] = $pid;
+				$product = wc_get_product( $pid );
+				if ( ! $product ) {
+					continue;
 				}
 
-				$item_summaries[ $pid ] = array(
-					'product_id'    => $pid,
-					'name'          => $detail['name'],
-					'sku'           => $detail['sku'],
-					'wolt_sku'      => $pid,   // sent as 'sku' in payload
-					'wc_sku'        => $detail['sku'], // WC product SKU (not sent in payload)
-					'match_by'      => $detail['match_by'],
-					'title_match'   => $detail['title_match'],
-					'wc_price'      => $detail['wc_price'],
-					'wolt_price'    => $detail['wolt_price'],
-					'price_minor'   => $price_minor,
-					'quantity'      => $detail['quantity'],
-					'in_stock'      => $detail['in_stock'],
-				);
+				$price_minor = BMagniv_Wolt_Helpers::to_minor_units( $detail['wolt_price'] );
 
-				// One consolidated debug line per item with the full patch data.
-				BMagniv_Wolt_Log::debug( '[DEBUG] בונה PATCH לוולט', array(
-					'venue'       => $venue_id,
-					'product_id'  => $pid,
-					'type'        => $detail['type'],
-					'sku'         => $pid,
-					'wc_sku'      => $detail['sku'],
-					'match_by'    => $detail['match_by'],
-					'wc_price'    => $detail['wc_price'],
-					'wolt_price'  => $detail['wolt_price'],
-					'price_minor' => $price_minor,
-					'stock'       => $detail['stock'],
-					'manage_stock'=> $detail['manage_stock'],
-					'in_stock'    => $detail['in_stock'],
-				) );
+				if ( $product->is_type( 'variable' ) ) {
+					// Variable product: Wolt requires variant management via Options API,
+					// not the Items API. Send each variation as an option value.
+					// 'enabled' controls visibility per Wolt spec (NOT 'in_stock').
+					$variations = $product->get_available_variations();
+					foreach ( $variations as $variation_data ) {
+						$variation = wc_get_product( $variation_data['variation_id'] );
+						if ( ! $variation ) {
+							continue;
+						}
+
+						$variation_id   = $variation_data['variation_id'];
+						$variation_sku  = $variation->get_sku();
+						$variation_price_wolt = BMagniv_Wolt_Helpers::calculate_wolt_price( (float) $variation->get_price() );
+						$variation_price_minor = BMagniv_Wolt_Helpers::to_minor_units( $variation_price_wolt );
+						$variation_in_stock = $variation->is_in_stock();
+						$variation_stock    = $variation->get_stock_quantity();
+
+						// Use variation SKU as external_data if available, otherwise variation ID.
+						$external_id = $variation_sku ? (string) $variation_sku : (string) $variation_id;
+
+						$option_value_patches[] = array(
+							'external_data' => $external_id,
+							'enabled'       => (bool) $variation_in_stock,
+							'price'         => $variation_price_minor,
+						);
+						$option_value_patch_products[] = $variation_id;
+
+						// Inventory patch for variations that manage stock.
+						if ( $variation->managing_stock() && null !== $variation_stock ) {
+							$inventory_patch = array(
+								'sku'       => $external_id,
+								'inventory' => max( 0, (int) $variation_stock ),
+							);
+							$inventory_patches[] = $inventory_patch;
+							$inventory_patch_products[] = $variation_id;
+						}
+					}
+
+					$item_summaries[ $pid ] = array(
+						'product_id'    => $pid,
+						'name'          => $detail['name'],
+						'sku'           => $detail['sku'],
+						'wolt_sku'      => $pid,
+						'wc_sku'        => $detail['sku'],
+						'match_by'      => $detail['match_by'],
+						'title_match'   => $detail['title_match'],
+						'wc_price'      => $detail['wc_price'],
+						'wolt_price'    => $detail['wolt_price'],
+						'price_minor'   => $price_minor,
+						'quantity'      => $detail['quantity'],
+						'in_stock'      => $detail['in_stock'],
+						'type'          => 'variable',
+						'variation_count' => count( $product->get_available_variations() ),
+					);
+
+					BMagniv_Wolt_Log::debug( '[DEBUG] בונה OPTIONS PATCH לוולט (מוצר משתנה)', array(
+						'venue'          => $venue_id,
+						'product_id'     => $pid,
+						'type'           => 'variable',
+						'match_by'       => $detail['match_by'],
+						'variation_count'=> count( $product->get_available_variations() ),
+					) );
+				} else {
+					// Simple product: send via Items API.
+					// 'enabled' controls visibility per Wolt spec (NOT 'in_stock').
+					$price_patches[] = array(
+						'sku'     => $pid,
+						'price'   => $price_minor,
+						'enabled' => (bool) $detail['in_stock'],
+					);
+					$price_patch_products[] = $pid;
+
+					// Build inventory patch.
+					// Only send inventory for products that actually manage stock.
+					if ( $detail['manage_stock'] && null !== $detail['quantity'] ) {
+						$inventory_patch = array(
+							'sku'       => $pid,
+							'inventory' => max( 0, (int) $detail['quantity'] ),
+						);
+						$inventory_patches[] = $inventory_patch;
+						$inventory_patch_products[] = $pid;
+					}
+
+					$item_summaries[ $pid ] = array(
+						'product_id'    => $pid,
+						'name'          => $detail['name'],
+						'sku'           => $detail['sku'],
+						'wolt_sku'      => $pid,   // sent as 'sku' in payload
+						'wc_sku'        => $detail['sku'], // WC product SKU (not sent in payload)
+						'match_by'      => $detail['match_by'],
+						'title_match'   => $detail['title_match'],
+						'wc_price'      => $detail['wc_price'],
+						'wolt_price'    => $detail['wolt_price'],
+						'price_minor'   => $price_minor,
+						'quantity'      => $detail['quantity'],
+						'in_stock'      => $detail['in_stock'],
+						'type'          => 'simple',
+					);
+
+					// One consolidated debug line per item with the full patch data.
+					BMagniv_Wolt_Log::debug( '[DEBUG] בונה PATCH לוולט', array(
+						'venue'       => $venue_id,
+						'product_id'  => $pid,
+						'type'        => 'simple',
+						'sku'         => $pid,
+						'wc_sku'      => $detail['sku'],
+						'match_by'    => $detail['match_by'],
+						'wc_price'    => $detail['wc_price'],
+						'wolt_price'  => $detail['wolt_price'],
+						'price_minor' => $price_minor,
+						'stock'       => $detail['stock'],
+						'manage_stock'=> $detail['manage_stock'],
+						'in_stock'    => $detail['in_stock'],
+					) );
+				}
 			} catch ( Exception $e ) {
 				BMagniv_Wolt_Log::exception( $e, array( 'product_id' => $detail['product_id'], 'venue' => $venue_id ) );
 			}
@@ -498,15 +566,33 @@ class BMagniv_Wolt_Menu {
 		// Send in batches of 100 (Wolt API limit)
 		$batch_size = 100;
 
-		// Send price updates in batches
+		// Send item price updates in batches (simple products only).
+		// Wolt rate limit: 1 request per 15 minutes per venue per operation.
+		// We batch all changed items into a single data[] array per window.
 		if ( ! empty( $price_patches ) ) {
 			for ( $i = 0; $i < count( $price_patches ); $i += $batch_size ) {
 				$batch = array_slice( $price_patches, $i, $batch_size );
 				$batch_products = array_slice( $price_patch_products, $i, $batch_size );
-				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'price' );
-				$steps['price'][] = array(
+				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/items', array( 'data' => $batch ), 'items-price' );
+				$steps['items-price'][] = array(
 					'http' => $result['http'],
 					'skus' => array_column( $batch, 'sku' ),
+				);
+				if ( $result['ok'] ) {
+					$successfully_synced_products = array_merge( $successfully_synced_products, $batch_products );
+				}
+			}
+		}
+
+		// Send option value updates in batches (variable product variations via Options API).
+		if ( ! empty( $option_value_patches ) ) {
+			for ( $i = 0; $i < count( $option_value_patches ); $i += $batch_size ) {
+				$batch = array_slice( $option_value_patches, $i, $batch_size );
+				$batch_products = array_slice( $option_value_patch_products, $i, $batch_size );
+				$result = self::send_patch( $venue_id, '/venues/' . rawurlencode( $venue_id ) . '/options/values', array( 'data' => $batch ), 'options-values' );
+				$steps['options-values'][] = array(
+					'http' => $result['http'],
+					'external_data' => array_column( $batch, 'external_data' ),
 				);
 				if ( $result['ok'] ) {
 					$successfully_synced_products = array_merge( $successfully_synced_products, $batch_products );
