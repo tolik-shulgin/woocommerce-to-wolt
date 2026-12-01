@@ -1,5 +1,17 @@
 # BMAGNIV Wolt Integration - Changelog
 
+## Version 0.9.1 (2026-12-01)
+
+### Fix: Options API PATCH uses external_id instead of external_data
+
+- **Root cause**: `PATCH /venues/{venueId}/options/values` was sending `external_data`
+  as the identifier field, but Wolt's PATCH endpoints expect `external_id`, `sku`, or
+  `gtin` — exactly one of them. `external_data` is only valid on the menu **push**
+  (`POST /v1/restaurants/{venueId}/menu`), not on update PATCHes.
+- **Fix**: Changed the Options API PATCH payload to use `external_id` instead of
+  `external_data`. All variation updates now send the correct identifier field.
+- **Version bump:** 0.9.0 → 0.9.1
+
 ## Version 0.9.0 (2026-11-26)
 
 ### Production readiness: Options API, enabled field, 15-minute cron

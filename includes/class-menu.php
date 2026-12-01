@@ -461,9 +461,9 @@ class BMagniv_Wolt_Menu {
 						$external_id = $variation_sku ? (string) $variation_sku : (string) $variation_id;
 
 						$option_value_patches[] = array(
-							'external_data' => $external_id,
-							'enabled'       => (bool) $variation_in_stock,
-							'price'         => $variation_price_minor,
+							'external_id' => $external_id,
+							'enabled'     => (bool) $variation_in_stock,
+							'price'       => $variation_price_minor,
 						);
 						$option_value_patch_products[] = $variation_id;
 
